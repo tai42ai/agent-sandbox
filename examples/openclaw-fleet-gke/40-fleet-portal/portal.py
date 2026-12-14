@@ -504,19 +504,26 @@ def create_employee():
         config = validate_config(body["config"]) if "config" in body else {}
     except ValueError as e:
         return jsonify(error=str(e)), 400
-    if get_claim(employee) is not None:
-        return jsonify(error="employee exists"), 409
     token = secrets.token_urlsafe(32)
-    with pod_lock(employee):
-        try:
-            claim, timings = provision(employee, {
-                TOKEN_ANNOTATION: hashlib.sha256(token.encode()).hexdigest()},
-                config=config)
-        except client.ApiException as e:
-            if e.status == 409:  # lost a concurrent-signup race
-                return jsonify(error="employee exists"), 409
-            raise
+    # provision() writes the caller's files into the workspace before it
+    # creates the claim, so check under the lock that the employee is new. A
+    # rebuild deletes the claim for a moment, but it holds the lock.
+    lock = pod_lock(employee)
+    if not lock.acquire(blocking=False):
+        return jsonify(error="another request is changing this employee"), 409
+    try:
+        if get_claim(employee) is not None:
+            return jsonify(error="employee exists"), 409
+        claim, timings = provision(employee, {
+            TOKEN_ANNOTATION: hashlib.sha256(token.encode()).hexdigest()},
+            config=config)
         last_activity[employee] = time.time()
+    except client.ApiException as e:
+        if e.status == 409:  # something other than the portal made the claim
+            return jsonify(error="employee exists"), 409
+        raise
+    finally:
+        lock.release()
     return jsonify(
         employee=employee,
         token=token,  # shown once; only the hash is stored

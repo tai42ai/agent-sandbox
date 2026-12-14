@@ -303,7 +303,10 @@ def test_requests_hold_the_lock_while_they_change_the_pod(
         portal, monkeypatch, method, path, changes_pod):
     _serve(portal, "Running", "Running", "Ready")
     if path == "/employees":
-        monkeypatch.setattr(portal.module, "get_claim", lambda employee: None)
+        def no_claim(employee):
+            assert portal.module.pod_lock("alice").locked()
+
+        monkeypatch.setattr(portal.module, "get_claim", no_claim)
 
     def change(*args, **kwargs):
         assert portal.module.pod_lock("alice").locked()
@@ -315,6 +318,18 @@ def test_requests_hold_the_lock_while_they_change_the_pod(
         portal.client.open(path, method=method, headers=HEADERS, json={"employee": "alice"})
 
     assert not portal.module.pod_lock("alice").locked()
+
+
+def test_signup_during_a_rebuild_is_refused_and_seeds_nothing(portal, monkeypatch):
+    _serve(portal, "Running", "Running", "Ready", employees=())  # the rebuild deleted the claim
+    daemon_calls = _serve_pods(portal, monkeypatch, {"alice": []})
+    _hold_pod_lock(portal, "alice")
+
+    response = portal.client.post("/employees", json={
+        "employee": "alice", "config": {"openclaw.overrides.json": "{}"}})
+
+    assert response.status_code == 409
+    assert daemon_calls == []
 
 
 @pytest.mark.parametrize("method, path", [

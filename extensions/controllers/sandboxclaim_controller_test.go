@@ -9769,11 +9769,11 @@ func TestSandboxClaimNetworkPolicyWriteFails(t *testing.T) {
 		{name: "invalid update on a resume", fixture: newOperatingModeFixture(running, suspended, claimPolicy), former: true, verb: "update", err: errInvalidPolicy, wantSandboxes: modes{networkPolicySandbox: suspended}, wantInvalid: true},
 		{name: "invalid create on a suspend", fixture: newOperatingModeFixture(suspended, running, claimPolicy), verb: "create", err: errInvalidPolicy, wantSandboxes: modes{networkPolicySandbox: suspended}, wantInvalid: true},
 		{name: "invalid update on a suspend", fixture: newOperatingModeFixture(suspended, running, claimPolicy), former: true, verb: "update", err: errInvalidPolicy, wantSandboxes: modes{networkPolicySandbox: suspended}, wantInvalid: true},
-		{name: "invalid create on a new suspended claim", fixture: newOperatingModeFixture(suspended, "", claimPolicy), verb: "create", err: errInvalidPolicy, wantSandboxes: modes{"claim": suspended}, wantInvalid: true},
+		{name: "invalid create on a new suspended claim", fixture: newOperatingModeFixture(suspended, "", claimPolicy), verb: "create", err: errInvalidPolicy, wantSandboxes: modes{}, wantInvalid: true},
 		{name: "forbidden create on a new claim", fixture: newOperatingModeFixture(running, "", claimPolicy), verb: "create", err: errForbidden, wantSandboxes: modes{}},
 		{name: "forbidden create on a resume", fixture: newOperatingModeFixture(running, suspended, claimPolicy), verb: "create", err: errForbidden, wantSandboxes: modes{networkPolicySandbox: suspended}},
 		{name: "forbidden create on a suspend", fixture: newOperatingModeFixture(suspended, running, claimPolicy), verb: "create", err: errForbidden, wantSandboxes: modes{networkPolicySandbox: suspended}},
-		{name: "forbidden create on a new suspended claim", fixture: newOperatingModeFixture(suspended, "", claimPolicy), verb: "create", err: errForbidden, wantSandboxes: modes{"claim": suspended}},
+		{name: "forbidden create on a new suspended claim", fixture: newOperatingModeFixture(suspended, "", claimPolicy), verb: "create", err: errForbidden, wantSandboxes: modes{}},
 		{name: "forbidden delete on a resume", fixture: newOperatingModeFixture(running, suspended, nil), former: true, verb: "delete", err: errForbidden, wantSandboxes: modes{networkPolicySandbox: suspended}},
 	}
 	for _, tc := range testCases {
@@ -10136,60 +10136,6 @@ func TestSandboxClaimSuspendNeedsNoTemplate(t *testing.T) {
 	require.NoError(t, reconcileTestClaim(context.Background(), t, baseClient))
 	require.Equal(t, "TemplateNotFound", getTestClaimCondition(t, baseClient, sandboxv1beta1.SandboxConditionReady).Reason)
 	require.Equal(t, sandboxv1beta1.SandboxOperatingModeSuspended, getTestSandboxes(t, baseClient)[networkPolicySandbox])
-}
-
-func TestSandboxClaimInvalidMetadata(t *testing.T) {
-	const (
-		running   = sandboxv1beta1.SandboxOperatingModeRunning
-		suspended = sandboxv1beta1.SandboxOperatingModeSuspended
-	)
-	errGet := errors.New("get failed")
-	testCases := []struct {
-		name        string
-		claimMode   sandboxv1beta1.SandboxOperatingMode
-		sandboxMode sandboxv1beta1.SandboxOperatingMode
-		foreign     bool
-		getErr      error
-		wantMode    sandboxv1beta1.SandboxOperatingMode
-		wantPolicy  bool
-	}{
-		{name: "suspend lands", claimMode: suspended, sandboxMode: running, wantMode: suspended, wantPolicy: true},
-		{name: "running Sandbox gets the policy", claimMode: running, sandboxMode: running, wantMode: running, wantPolicy: true},
-		{name: "resume waits", claimMode: running, sandboxMode: suspended, wantMode: suspended, wantPolicy: true},
-		{name: "no Sandbox", claimMode: suspended},
-		{name: "Sandbox of another claim", claimMode: suspended, sandboxMode: running, foreign: true, wantMode: running},
-		{name: "Sandbox lookup fails", claimMode: suspended, sandboxMode: running, getErr: errGet, wantMode: running},
-	}
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			fixture := newOperatingModeFixture(tc.claimMode, tc.sandboxMode, &extensionsv1beta1.SandboxClaimNetworkPolicy{Egress: egressTo(claimEgressCIDR)})
-			fixture.claim.Spec.AdditionalPodMetadata.Labels = map[string]string{"not a valid key": "x"}
-			if tc.foreign {
-				fixture.sandbox.OwnerReferences[0].UID = "another-claim-uid"
-			}
-			baseClient := fixture.build(t)
-			err := reconcileTestClaim(context.Background(), t, interceptor.NewClient(baseClient, interceptor.Funcs{
-				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-					if _, ok := obj.(*sandboxv1beta1.Sandbox); ok && tc.getErr != nil {
-						return tc.getErr
-					}
-					return c.Get(ctx, key, obj, opts...)
-				},
-			}))
-
-			ready := getTestClaimCondition(t, baseClient, sandboxv1beta1.SandboxConditionReady)
-			require.Contains(t, ready.Message, ErrInvalidMetadata.Error())
-			if tc.getErr != nil {
-				require.ErrorIs(t, err, tc.getErr)
-				require.Equal(t, sandboxv1beta1.SandboxReasonReconcilerError, ready.Reason)
-			} else {
-				require.NoError(t, err)
-				require.Equal(t, "InvalidMetadata", ready.Reason)
-			}
-			require.Equal(t, tc.wantMode, getTestSandboxes(t, baseClient)[networkPolicySandbox])
-			require.Equal(t, tc.wantPolicy, getNetworkPolicy(t, baseClient, networkPolicySandbox) != nil)
-		})
-	}
 }
 
 func TestSandboxClaimMirrorsSuspendedCondition(t *testing.T) {

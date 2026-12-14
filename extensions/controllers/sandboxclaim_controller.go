@@ -584,13 +584,7 @@ func (r *SandboxClaimReconciler) reconcileActive(ctx context.Context, claim *ext
 
 	// Upfront validation of additional metadata to skip unnecessary processing
 	if err := r.validateAdditionalPodMetadata(&claim.Spec.AdditionalPodMetadata); err != nil {
-		metadataErr := fmt.Errorf("%w: %w", ErrInvalidMetadata, err)
-		// Neither a suspend nor the egress rules of a bound Sandbox depend on the metadata.
-		sandbox, sandboxErr := r.getBoundSandbox(ctx, claim)
-		if sandboxErr == nil && sandbox != nil {
-			sandboxErr = r.suspendAndReconcileNetworkPolicy(ctx, claim, sandbox)
-		}
-		return sandbox, combineReconcileErrors(metadataErr, sandboxErr)
+		return nil, fmt.Errorf("%w: %w", ErrInvalidMetadata, err)
 	}
 
 	// Fast path: try to find existing or adopt from warm pool before template lookup.
@@ -714,13 +708,11 @@ func (r *SandboxClaimReconciler) reconcileActive(ctx context.Context, claim *ext
 		return nil, templateErr
 	}
 
-	policyErr := r.reconcileNetworkPolicy(ctx, claim, claim.Name)
-	if policyErr != nil && !isSuspended(claim.Spec.OperatingMode) {
-		return nil, policyErr
+	// The claim's NetworkPolicy must be in place before the Sandbox creates a Pod.
+	if err := r.reconcileNetworkPolicy(ctx, claim, claim.Name); err != nil {
+		return nil, err
 	}
-	// A suspended Sandbox has no Pod, so a failed policy write does not block its creation.
-	sandbox, err = r.createSandbox(ctx, claim, template)
-	return sandbox, combineReconcileErrors(policyErr, err)
+	return r.createSandbox(ctx, claim, template)
 }
 
 // suspendAndReconcileNetworkPolicy suspends the Sandbox if the claim asks for it, and reconciles the claim's
@@ -773,43 +765,23 @@ func combineReconcileErrors(first, second error) error {
 	return fmt.Errorf("%w; %s", first, second.Error())
 }
 
-// boundSandboxName returns the name of the Sandbox that the claim is bound to, or that a cold create would give it.
-func boundSandboxName(claim *extensionsv1beta1.SandboxClaim) string {
-	// Adoption persists the assignment before writing claim status.
-	if name := claim.Status.SandboxStatus.Name; name != "" {
-		return name
-	}
-	if name := claim.Annotations[extensionsv1beta1.AssignedSandboxNameAnnotation]; name != "" {
-		return name
-	}
-	if name := claim.Labels[extensionsv1beta1.DeprecatedAssignedSandboxNameLabel]; name != "" {
-		return name
-	}
-	return claim.Name
-}
-
-// getBoundSandbox returns the Sandbox that the claim controls, or nil if there is none. It never adopts one.
-func (r *SandboxClaimReconciler) getBoundSandbox(ctx context.Context, claim *extensionsv1beta1.SandboxClaim) (*v1beta1.Sandbox, error) {
-	name := boundSandboxName(claim)
-	sandbox := &v1beta1.Sandbox{}
-	if err := r.Get(ctx, client.ObjectKey{Namespace: claim.Namespace, Name: name}, sandbox); err != nil {
-		if k8errors.IsNotFound(err) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("failed to get sandbox %q: %w", name, err)
-	}
-	if !metav1.IsControlledBy(sandbox, claim) {
-		return nil, nil
-	}
-	return sandbox, nil
-}
-
 // reconcileExpired ensures the Sandbox is deleted for Retained claims.
 func (r *SandboxClaimReconciler) reconcileExpired(ctx context.Context, claim *extensionsv1beta1.SandboxClaim) (*v1beta1.Sandbox, error) {
 	logger := log.FromContext(ctx)
 	logger.V(4).Info("Reconciling Expired claim", "claim", claim.Name)
 
-	sandboxName := boundSandboxName(claim)
+	// Adoption persists the assignment before writing claim status.
+	sandboxName := claim.Status.SandboxStatus.Name
+	if sandboxName == "" {
+		sandboxName = claim.Annotations[extensionsv1beta1.AssignedSandboxNameAnnotation]
+	}
+	if sandboxName == "" {
+		sandboxName = claim.Labels[extensionsv1beta1.DeprecatedAssignedSandboxNameLabel]
+	}
+	if sandboxName == "" {
+		sandboxName = claim.Name
+	}
+
 	sandbox := &v1beta1.Sandbox{}
 	if err := r.Get(ctx, client.ObjectKey{Namespace: claim.Namespace, Name: sandboxName}, sandbox); err != nil {
 		if k8errors.IsNotFound(err) {

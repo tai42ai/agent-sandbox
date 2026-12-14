@@ -194,7 +194,9 @@ The [Python SDK snapshot extension](../../clients/python/agentic-sandbox-client/
 (`pip install k8s-agent-sandbox`) runs steps 6 to 8 for you. It creates the
 `PodSnapshotManualTrigger`, waits for the snapshot to become `Ready`, and
 sets `operatingMode`. The SDK works with a `SandboxClaim`, so it needs the
-agent-sandbox extensions. It also needs a `SandboxTemplate` and a
+agent-sandbox extensions. It sets the mode on the claim, so it also needs the
+CRDs and the controller of this repository. Prerequisite 4 of the SDK
+extension's README installs both. The SDK also needs a `SandboxTemplate` and a
 `SandboxWarmPool` that carry the pod template from `20-sandbox.yaml`.
 Keep the `gpu-snapshot-demo: l4` label so that the same
 `PodSnapshotPolicy` applies. Then call

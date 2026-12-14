@@ -133,6 +133,20 @@ stateDiagram-v2
 
 ### 1. Provision the cluster
 
+Suspend and wake set `spec.operatingMode` on the `SandboxClaim`, so they need
+the CRDs and the controller of this repository. First build the controller
+image and push it to your registry. The cluster must be able to pull from that
+registry:
+
+```sh
+export IMAGE_PREFIX=<registry-url-with-trailing-slash>
+export IMAGE_TAG=<tag>
+(cd ../.. && ./dev/tools/push-images --controller-only)
+```
+
+Then create the cluster. The script installs the controller from the image at
+`IMAGE_PREFIX` and `IMAGE_TAG`:
+
 ```sh
 PROJECT_ID=<your-project> ./setup/provision-gke.sh
 ```
@@ -144,9 +158,7 @@ with a gVisor node pool on `c3-standard-8` (non-E2 and the same series as
 the measured results — Pod Snapshots restore only onto the same machine
 series, so pick one series and keep the fleet on it), image streaming, the
 Filestore CSI driver, Gateway API, and the agent-sandbox controller with
-extensions. Suspend and wake need a controller version whose `SandboxClaim` has
-`spec.operatingMode`; check with
-`kubectl explain sandboxclaim.spec.operatingMode`.
+extensions.
 
 ### 2. Secrets, storage, template, pool
 

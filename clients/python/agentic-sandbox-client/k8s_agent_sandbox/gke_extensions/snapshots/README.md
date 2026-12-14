@@ -120,7 +120,15 @@ This file, located in the parent directory (`clients/python/agentic-sandbox-clie
 - For detailed setup instructions, refer to the [GKE Pod Snapshots public documentation](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/pod-snapshots).
 - Ensure a GCS bucket is configured to store the pod snapshot states and that the necessary IAM permissions are applied.
 
-4.  **Agent Sandbox Controller**: The installed `SandboxClaim` CRD must have the `spec.operatingMode` field. To check, run `kubectl explain sandboxclaim.spec.operatingMode`.
+4.  **Agent Sandbox Controller**: Install the controller, with extensions, from this repository. The extension sets `spec.operatingMode` on the `SandboxClaim`, so it needs the CRDs and the controller of this repository. Run these commands from the root of the repository. They push the controller image to your registry and install it on the cluster of your current kubectl context. The cluster must be able to pull from that registry.
+
+    ```bash
+    export IMAGE_PREFIX=<registry-url-with-trailing-slash>
+    export IMAGE_TAG=<tag>
+    ./dev/tools/push-images --controller-only
+    ./dev/tools/deploy-to-kube --extensions
+    kubectl -n agent-sandbox-system rollout status deployment --timeout=180s
+    ```
 
 5.  **CRDs**: `PodSnapshotStorageConfig`, `PodSnapshotPolicy` CRDs must be applied. As a requirement, the label `agents.x-k8s.io/sandbox-name-hash` must be added to the `PodSnapshotPolicy` grouping rules.
 

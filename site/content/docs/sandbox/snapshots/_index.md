@@ -17,10 +17,22 @@ This guide requires a GKE Autopilot cluster with a gVisor node pool. See [GKE Cl
 
 - A GKE Autopilot cluster with a gVisor node pool and necessary CRDs applied.
 - Google Cloud credentials configured in your environment.
-- The [Agent Sandbox Controller]({{< ref "/docs/getting_started/overview" >}}) installed, with a `SandboxClaim` CRD that has the `spec.operatingMode` field.
+- The [Agent Sandbox Controller]({{< ref "/docs/getting_started/overview" >}}) with extensions, installed as [Install the controller](#install-the-controller) describes.
 - The [Sandbox Router](https://github.com/kubernetes-sigs/agent-sandbox/blob/main/clients/python/agentic-sandbox-client/sandbox-router/README.md) deployed in your cluster.
 - A `SandboxWarmPool` named `simple-sandbox-pool` applied to your cluster. See the [Python Runtime Sandbox]({{< ref "/docs/runtime-templates/python" >}}) guide for setup instructions.
 - The [Python SDK]({{< ref "/docs/python-client" >}}) installed: `pip install k8s-agent-sandbox`.
+
+### Install the controller
+
+Suspend and resume set `spec.operatingMode` on the `SandboxClaim`, so they need a CRD that has this field and a controller that acts on it. The source repository of this page holds both. Run these commands from the root of a checkout. They push the controller image to your registry and install it on the cluster of your current kubectl context. The cluster must be able to pull from that registry.
+
+```bash
+export IMAGE_PREFIX=<registry-url-with-trailing-slash>
+export IMAGE_TAG=<tag>
+./dev/tools/push-images --controller-only
+./dev/tools/deploy-to-kube --extensions
+kubectl -n agent-sandbox-system rollout status deployment --timeout=180s
+```
 
 ### Suspend & Resume with Snapshots
 

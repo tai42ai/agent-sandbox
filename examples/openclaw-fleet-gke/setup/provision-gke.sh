@@ -22,10 +22,11 @@
 #   - Gateway API (sandbox routing)
 #   - Image streaming (image-cache acceleration; optional secondary boot
 #     disk sketched at the bottom of this file)
-#   - agent-sandbox controller + extensions from the release manifests
+#   - agent-sandbox controller + extensions from the manifests in k8s/
 #
-# Every variable below is env-overridable; the script is idempotent where
-# practical (existing cluster / node pool / bucket / namespace are reused).
+# IMAGE_PREFIX and IMAGE_TAG are required. Every other variable below is
+# env-overridable; the script is idempotent where practical (existing cluster /
+# node pool / bucket / namespace are reused).
 set -euo pipefail
 
 # --- Configuration (override via environment) -------------------------------
@@ -46,8 +47,11 @@ SNAPSHOT_BUCKET="${SNAPSHOT_BUCKET:-${PROJECT_ID}-openclaw-fleet-snapshots}"
 # on the channel that satisfies the minor version.
 CLUSTER_VERSION="${CLUSTER_VERSION:-1.36}"
 RELEASE_CHANNEL="${RELEASE_CHANNEL:-rapid}"
-# "latest" or a pinned release tag such as "v1.0.2".
-AGENT_SANDBOX_VERSION="${AGENT_SANDBOX_VERSION:-latest}"
+# The controller image to install is
+# ${IMAGE_PREFIX}agent-sandbox-controller:${IMAGE_TAG}. Push it with
+# dev/tools/push-images first. IMAGE_PREFIX ends with a slash.
+IMAGE_PREFIX="${IMAGE_PREFIX:-}"
+IMAGE_TAG="${IMAGE_TAG:-}"
 NAMESPACE="${NAMESPACE:-openclaw-fleet}"
 ENABLE_SECONDARY_BOOT_DISK="${ENABLE_SECONDARY_BOOT_DISK:-false}"
 
@@ -56,6 +60,14 @@ if [[ -z "${PROJECT_ID}" || "${PROJECT_ID}" == "(unset)" ]]; then
     echo "Run 'gcloud config set project <id>' or export PROJECT_ID." >&2
     exit 1
 fi
+
+if [[ -z "${IMAGE_PREFIX}" || -z "${IMAGE_TAG}" ]]; then
+    echo "Error: IMAGE_PREFIX and IMAGE_TAG must name the controller image to install." >&2
+    echo "Export both, then push the image: run './dev/tools/push-images --controller-only' from the root of the repository." >&2
+    exit 1
+fi
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 
 echo "### Configuration ###"
 echo "PROJECT_ID:            ${PROJECT_ID}"
@@ -66,7 +78,7 @@ echo "CLUSTER_VERSION:       ${CLUSTER_VERSION} (channel: ${RELEASE_CHANNEL})"
 echo "GVISOR_MACHINE_TYPE:   ${GVISOR_MACHINE_TYPE}"
 echo "GVISOR_NODES:          ${GVISOR_NODES}"
 echo "SNAPSHOT_BUCKET:       ${SNAPSHOT_BUCKET}"
-echo "AGENT_SANDBOX_VERSION: ${AGENT_SANDBOX_VERSION}"
+echo "CONTROLLER IMAGE:      ${IMAGE_PREFIX}agent-sandbox-controller:${IMAGE_TAG}"
 echo "NAMESPACE:             ${NAMESPACE}"
 echo "######################"
 
@@ -141,16 +153,10 @@ else
 fi
 
 echo "### Step 5: Installing agent-sandbox controller + extensions ###"
-# Release manifests per the repo README: sandbox-with-extensions.yaml
-# bundles the core Sandbox controller and the SandboxClaim / SandboxTemplate /
-# SandboxWarmPool extension controllers.
-if [[ "${AGENT_SANDBOX_VERSION}" == "latest" ]]; then
-    MANIFEST_URL="https://github.com/kubernetes-sigs/agent-sandbox/releases/latest/download/sandbox-with-extensions.yaml"
-else
-    MANIFEST_URL="https://github.com/kubernetes-sigs/agent-sandbox/releases/download/${AGENT_SANDBOX_VERSION}/sandbox-with-extensions.yaml"
-fi
-echo "--- Applying ${MANIFEST_URL} ---"
-kubectl apply -f "${MANIFEST_URL}"
+# Suspend and wake set operatingMode on the SandboxClaim, so the CRDs and the
+# controller must both come from this repository.
+"${REPO_ROOT}/dev/tools/deploy-to-kube" --extensions \
+    --image-prefix="${IMAGE_PREFIX}" --image-tag="${IMAGE_TAG}"
 
 echo "--- Waiting for controller deployments to become available ---"
 kubectl get deploy -n agent-sandbox-system -o name | while read -r deploy; do

@@ -28,9 +28,8 @@ setup):
 > (`examples/podsnapshot-golden-warmpool/`) validates the same CRDs against
 > v1.0.0+. If snapshots trigger but restores cold-start, check your
 > controller version against the guide before debugging anything else.
-> Steps 2 and 3 also need a controller version whose `SandboxClaim` has
-> `spec.operatingMode` (check with
-> `kubectl explain sandboxclaim.spec.operatingMode`).
+> Steps 2 and 3 also need the CRDs and the controller of this repository,
+> which [`setup/provision-gke.sh`](../setup/provision-gke.sh) installs.
 
 ## 1. Snapshot one employee's sandbox
 

@@ -134,18 +134,12 @@ stateDiagram-v2
 ### 1. Provision the cluster
 
 Suspend and wake set `spec.operatingMode` on the `SandboxClaim`, so they need
-the CRDs and the controller of this repository. First build the controller
-image and push it to your registry. The cluster must be able to pull from that
-registry:
+the controller of this repository. First
+[push its image to your registry](../../docs/development.md#pushing-to-a-container-registry).
 
-```sh
-export IMAGE_PREFIX=<registry-url-with-trailing-slash>
-export IMAGE_TAG=<tag>
-(cd ../.. && ./dev/tools/push-images --controller-only)
-```
-
-Then create the cluster. The script installs the controller from the image at
-`IMAGE_PREFIX` and `IMAGE_TAG`:
+Then create the cluster. Stay in the same shell and change to this directory.
+The script installs the CRDs of this repository, and the controller from the
+image at `IMAGE_PREFIX` and `IMAGE_TAG`:
 
 ```sh
 PROJECT_ID=<your-project> ./setup/provision-gke.sh

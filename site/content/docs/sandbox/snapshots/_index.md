@@ -24,15 +24,7 @@ This guide requires a GKE Autopilot cluster with a gVisor node pool. See [GKE Cl
 
 ### Install the controller
 
-Suspend and resume set `spec.operatingMode` on the `SandboxClaim`, so they need a CRD that has this field and a controller that acts on it. The source repository of this page holds both. Run these commands from the root of a checkout. They push the controller image to your registry and install it on the cluster of your current kubectl context. The cluster must be able to pull from that registry.
-
-```bash
-export IMAGE_PREFIX=<registry-url-with-trailing-slash>
-export IMAGE_TAG=<tag>
-./dev/tools/push-images --controller-only
-./dev/tools/deploy-to-kube --extensions
-kubectl -n agent-sandbox-system rollout status deployment --timeout=180s
-```
+Suspend and resume set `spec.operatingMode` on the `SandboxClaim`, so they need a CRD that has this field and a controller that acts on it. The source repository of this page holds both. In a checkout of it, follow "Deploying to cluster" in `docs/development.md`.
 
 ### Suspend & Resume with Snapshots
 

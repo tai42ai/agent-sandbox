@@ -42,24 +42,11 @@ across clusters.
 
 `agent-sandbox-rl` orchestrates CRDs; it does not install them. The cluster must
 already serve the **v1beta1** `SandboxTemplate` / `SandboxWarmPool` /
-`SandboxClaim` / `Sandbox` resources. Install the controller + extensions from
-this repository. [Snapshots](#snapshots--suspend--resume--restore-gke-opt-in) set
-`spec.operatingMode` on the `SandboxClaim`, so they need the CRDs and the
-controller of this repository.
-
-Run these commands from the root of the repository. They push the controller
-image to your registry and install it on the cluster of your current kubectl
-context. The cluster must be able to pull from that registry:
-
-```bash
-export IMAGE_PREFIX=<registry-url-with-trailing-slash>
-export IMAGE_TAG=<tag>
-./dev/tools/push-images --controller-only
-./dev/tools/deploy-to-kube --extensions
-```
-
-For a local kind cluster, run `EXTENSIONS=true make deploy-kind` instead. It
-deletes the kind cluster named `agent-sandbox` if one exists, and creates it again.
+`SandboxClaim` / `Sandbox` resources. Install the controller with extensions as
+[Deploying to cluster](../../docs/development.md#deploying-to-cluster) in the
+development guide describes. [Snapshots](#snapshots--suspend--resume--restore-gke-opt-in)
+set `spec.operatingMode` on the `SandboxClaim`, so a published release is not
+enough for them.
 
 Then verify:
 

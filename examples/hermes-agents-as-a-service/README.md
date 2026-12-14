@@ -44,38 +44,13 @@ return-after-absence.
 
 - A Kubernetes cluster with a default StorageClass (kind and GKE both work
   as-is). Nodes must be **amd64** (the Hermes image is amd64-only).
-- agent-sandbox with extensions, installed from this repository. Suspend and
-  wake set `spec.operatingMode` on the `SandboxClaim`, so they need the CRDs
-  and the controller of this repository.
-
-On kind, run this command from the root of the repository. It deletes the
-kind cluster named `agent-sandbox` if one exists, creates it again, and
-installs the controller that it builds:
-
-```sh
-EXTENSIONS=true make deploy-kind
-```
-
-On any other cluster, run these commands from the root of the repository.
-They push the controller image to your registry and install it on the cluster
-of your current kubectl context. The cluster must be able to pull from that
-registry:
-
-```sh
-export IMAGE_PREFIX=<registry-url-with-trailing-slash>
-export IMAGE_TAG=<tag>
-./dev/tools/push-images --controller-only
-./dev/tools/deploy-to-kube --extensions
-```
-
-On either cluster, wait for the controller:
-
-```sh
-kubectl -n agent-sandbox-system rollout status deployment --timeout=180s
-```
+- agent-sandbox with extensions, installed from this repository, because
+  suspend and wake set `spec.operatingMode` on the `SandboxClaim`. See
+  [Deploying to cluster](../../docs/development.md#deploying-to-cluster) in the
+  development guide for kind and for any other cluster.
 
 Or run everything below in one shot with `./run-test-kind.sh` (expects a
-kind cluster with the controller above already installed).
+kind cluster with that controller already installed).
 
 ## 1. Install the platform resources
 

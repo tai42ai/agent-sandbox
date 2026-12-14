@@ -25,11 +25,15 @@ This will compile the controller and create a binary at `bin/manager`.
 
 #### Pushing to a container registry
 
-For working with a remote cluster you can build and push the image to a container registry.
+For working with a remote cluster you can build and push the controller image to a container registry. The cluster must be able to pull from that registry.
 
 ```sh
-./dev/tools/push-images --image-prefix=<registry-url-with-trailing-slash>
+export IMAGE_PREFIX=<registry-url-with-trailing-slash>
+export IMAGE_TAG=<tag>
+./dev/tools/push-images --controller-only
 ```
+
+Without `--controller-only`, `push-images` also builds and pushes the images of the examples.
 
 ### Regenerate CRD and RBAC
 
@@ -58,23 +62,30 @@ make generate-metrics-docs
 
 ## Deploying to cluster
 
+The `spec.operatingMode` and `spec.networkPolicy` fields of the `SandboxClaim` need the CRDs and the controller of this repository. The releases of `kubernetes-sigs/agent-sandbox` have neither field in their CRDs, and their controller image ignores both. If you combine that image with the CRDs of this repository, the API server accepts the fields and nothing acts on them.
+
+Run the commands below from the root of the repository.
+
 #### Deploying to local `kind` cluster
 
 To run the controller on a local `kind` cluster, use the following command:
 
 ```sh
-make deploy-kind
+EXTENSIONS=true make deploy-kind
 ```
+
+Leave out `EXTENSIONS=true` if you don't need the `SandboxClaim`, `SandboxTemplate` and `SandboxWarmPool` resources.
 
 This command will:
 
-1.  Create a `kind` cluster named `agent-sandbox` if it doesn't already exist.
+1.  Create a `kind` cluster named `agent-sandbox`. If one exists, the command deletes it first.
 2.  Build the controller's container image.
 3.  Push the image to the `kind` cluster.
 4.  Deploy the controller to the `kind` cluster.
 
 To deploy the latest **published** images from `registry.k8s.io/agent-sandbox/`
-instead of building them locally (no container build required):
+instead of building them locally (no container build required, but the two
+fields above have no effect):
 
 ```sh
 make deploy-kind SKIP_BUILD=true
@@ -103,9 +114,14 @@ kubectl get pods -n agent-sandbox-system
 
 Make sure your kubectl context is set to the cluster you want to deploy to.
 
+First [push the controller image](#pushing-to-a-container-registry). Then run these commands in the same shell, because `deploy-to-kube` also reads `IMAGE_PREFIX` and `IMAGE_TAG`:
+
 ```sh
-./dev/tools/deploy-to-kube --image-prefix=<registry-url-with-trailing-slash>
+./dev/tools/deploy-to-kube --extensions
+kubectl -n agent-sandbox-system rollout status deployment --timeout=180s
 ```
+
+Leave out `--extensions` if you don't need the `SandboxClaim`, `SandboxTemplate` and `SandboxWarmPool` resources.
 
 ## Debugging the Controller
 

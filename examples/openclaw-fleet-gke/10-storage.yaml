@@ -95,6 +95,11 @@ spec:
               raise ValueError(f"invalid {name}: {value!r}")
             return value
 
+          def is_mounted(target):
+            # Not os.path.ismount: it answers False for a mount it cannot read.
+            with open("/proc/self/mounts") as f:
+              return any(line.split()[1] == target for line in f)
+
           class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
               try:
@@ -133,8 +138,11 @@ spec:
                     os.makedirs(source, exist_ok=True)
                   os.makedirs(target, exist_ok=True)
 
-                  # Bind mount the kernel NFS Filestore directory
-                  subprocess.run(["mount", "--bind", source, target], check=True)
+                  # Bind mount the kernel NFS Filestore directory. A second
+                  # mount would stack on the first, and one unbind would
+                  # leave the workspace bound.
+                  if not is_mounted(target):
+                    subprocess.run(["mount", "--bind", source, target], check=True)
 
                   if is_readonly:
                     subprocess.run(["mount", "-o", "remount,ro,bind", target], check=True)
@@ -194,7 +202,11 @@ spec:
                       os.close(dfd)
                   msg = f"Success: Seeded {seeded} file(s) for {user_id}"
                 elif action == "unbind":
-                  subprocess.run(["umount", "-l", target], check=True)
+                  # umount also fails when nothing is bound. Only a bind that
+                  # still stands is an error.
+                  umount = subprocess.run(["umount", "-l", target], capture_output=True, text=True)
+                  if umount.returncode != 0 and is_mounted(target):
+                    raise RuntimeError(f"umount failed: {umount.stderr}")
                   msg = f"Success: Unbound {pod_uid}"
                 elif action == "delete":
                   if os.path.exists(source):

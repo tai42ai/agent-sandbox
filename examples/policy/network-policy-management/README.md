@@ -10,6 +10,8 @@ The Agent Sandbox employs a Template-Level Shared Network Policy model. Instead 
 
 To make discovery straightforward, the generated policy is predictably named `<template-name>-network-policy` and is created in the same namespace as the template.
 
+A `SandboxClaim` can add egress rules for its own Pod with `spec.networkPolicy`. See [Egress Rules of a Single Claim](#egress-rules-of-a-single-claim).
+
 ![Agent Sandbox Network Architecture](nw_diagram.svg)
 
 
@@ -28,7 +30,9 @@ To make discovery straightforward, the generated policy is predictably named `<t
 
 ## What It Doesn't Do
 
-- No Per-Claim Policies: Individual `SandboxClaim` resources cannot define their own network policies. Network rules are governed strictly at the template blueprint level.
+- No Upper Bound on a Claim's Egress: The template's policy does not limit what a `SandboxClaim` allows for its own Pod. See [Egress Rules of a Single Claim](#egress-rules-of-a-single-claim).
+
+- No Per-Claim Ingress Rules: A `SandboxClaim` can define egress rules only. The template defines the ingress rules.
 
 - No Native L7 Filtering: The built-in management relies on standard Kubernetes `NetworkPolicy`, which operates at Layer 3 and Layer 4 (IP and Port). It does not natively inspect HTTP headers, paths, or L7 protocols.
 
@@ -329,19 +333,55 @@ curl -sS -m 5 http://other-service.other-namespace/    # any other Service: time
 
 
 
+## Egress Rules of a Single Claim
+
+If a `SandboxClaim` sets `spec.networkPolicy`, the controller creates one more `NetworkPolicy` for that claim. The policy has the same name as the claim's `Sandbox`, belongs to the claim, and selects only the claim's Pod.
+
+```yaml
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxClaim
+metadata:
+  name: my-claim
+spec:
+  warmPoolRef:
+    name: my-pool
+  networkPolicy:
+    egress:
+      - to:
+        - ipBlock:
+            cidr: 203.0.113.0/24
+```
+
+Kubernetes adds up the `NetworkPolicy` objects that select a Pod. The Pod can reach every destination that the template's policy or the claim's policy allows:
+
+- A claim can allow egress that the template blocks. For example, a claim that allows `0.0.0.0/0` opens all IPv4 egress for its Pod, even if the template is air-gapped.
+
+- A claim cannot block egress that the template allows.
+
+- The controller creates the claim's policy also when the template sets `networkPolicyManagement: Unmanaged`.
+
+⚠️ **Security Warning:** Anyone who can create or update a `SandboxClaim` can open egress for its Pod. Do not rely on the template alone to restrict the egress of users who have these rights.
+
+
 ## Troubleshooting
 
 **How can I confirm which network policy is actively applied to a Sandbox?**
 
-Because policies are managed at the template level, you can view the active rules by inspecting the underlying Kubernetes `NetworkPolicy` created in the template's namespace. The policy will always be named `<template-name>-network-policy`.
+Inspect the Kubernetes `NetworkPolicy` that the controller created for the template, in the template's namespace. This policy is always named `<template-name>-network-policy`.
 
 ```bash
 kubectl get networkpolicy <template-name>-network-policy -n <namespace> -o yaml
 ```
 
+If the claim sets `spec.networkPolicy`, also inspect the claim's own policy. It is named after the claim's `Sandbox`:
+
+```bash
+kubectl get networkpolicy "$(kubectl get sandboxclaim <claim-name> -n <namespace> -o jsonpath='{.status.sandbox.name}')" -n <namespace> -o yaml
+```
+
 **As a user, how do I determine what policies are attached to my SandboxClaim?**
 
-Look at the `SandboxTemplate` referenced by your claim's `SandboxWarmPool`.
+Look at your claim and at the `SandboxTemplate` referenced by your claim's `SandboxWarmPool`.
 
 1. Run `kubectl get sandboxwarmpool <warmpool-name> -o yaml` to find the underlying template name.
 
@@ -350,6 +390,8 @@ Look at the `SandboxTemplate` referenced by your claim's `SandboxWarmPool`.
 3. Check the `spec.networkPolicyManagement` field.
 
 4. If it is `Managed` and `spec.networkPolicy` is empty, the Secure by Default posture is active. If `spec.networkPolicy` is populated, those exact custom rules are applied.
+
+5. Run `kubectl get sandboxclaim <claim-name> -o yaml`. If `spec.networkPolicy` is set, its egress rules apply in addition to the template's rules.
 
 **Will admins be able to set default policies for Layer 7 (L7)?**
 
@@ -364,9 +406,9 @@ spec:
   networkPolicyManagement: Unmanaged
 ```
 
-Setting the policy to `Unmanaged` tells the controller to step back entirely. Admins can then use an advanced CNI or Service Mesh (like Cilium, Istio, or Calico) to apply `CiliumNetworkPolicy` or `AuthorizationPolicy` resources that target the sandboxes using the `agents.x-k8s.io/sandbox-template-ref-hash` label, enabling full L7 inspection and defaults.
+Setting the policy to `Unmanaged` tells the controller to create no policy for the template. Admins can then use an advanced CNI or Service Mesh (like Cilium, Istio, or Calico) to apply `CiliumNetworkPolicy` or `AuthorizationPolicy` resources that target the sandboxes using the `agents.x-k8s.io/sandbox-template-ref-hash` label, enabling full L7 inspection and defaults.
 
-⚠️ **Security Warning:** When using `Unmanaged` mode, the Agent Sandbox controller completely steps aside. The administrator bears 100% responsibility for provisioning and enforcing appropriate network isolation using an advanced CNI or Service Mesh (e.g., CiliumNetworkPolicy or Istio AuthorizationPolicy) targeting the `agents.x-k8s.io/sandbox-template-ref-hash` label.
+⚠️ **Security Warning:** When using `Unmanaged` mode, the Agent Sandbox controller creates no policy for the template, and the only policy it creates for a Pod is the one that a claim asks for with `spec.networkPolicy`. The administrator bears 100% responsibility for provisioning and enforcing appropriate network isolation using an advanced CNI or Service Mesh (e.g., CiliumNetworkPolicy or Istio AuthorizationPolicy) targeting the `agents.x-k8s.io/sandbox-template-ref-hash` label.
 
 **What happens to legacy network policies on old SandboxClaims?**
 

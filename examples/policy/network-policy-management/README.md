@@ -337,6 +337,8 @@ curl -sS -m 5 http://other-service.other-namespace/    # any other Service: time
 
 If a `SandboxClaim` sets `spec.networkPolicy`, the controller creates one more `NetworkPolicy` for that claim. The policy has the same name as the claim's `Sandbox`, belongs to the claim, and selects only the claim's Pod.
 
+This field needs the CRDs and the controller of this repository. [Deploying to cluster](../../../docs/development.md#deploying-to-cluster) in the development guide describes how to install them.
+
 ```yaml
 apiVersion: extensions.agents.x-k8s.io/v1beta1
 kind: SandboxClaim

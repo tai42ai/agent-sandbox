@@ -109,6 +109,8 @@ kubectl apply -f https://github.com/kubernetes-sigs/agent-sandbox/releases/downl
 
 You can also render it directly from source with `kubectl kustomize k8s/`.
 
+These releases do not support every field of this repository's API. [Deploying to cluster](docs/development.md#deploying-to-cluster) in the development guide names the fields and describes how to install the controller of this repository.
+
 ### Selective Install
 
 If you prefer to install components separately:

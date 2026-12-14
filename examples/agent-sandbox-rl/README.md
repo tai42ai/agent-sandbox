@@ -45,8 +45,8 @@ already serve the **v1beta1** `SandboxTemplate` / `SandboxWarmPool` /
 `SandboxClaim` / `Sandbox` resources. Install the controller with extensions as
 [Deploying to cluster](../../docs/development.md#deploying-to-cluster) in the
 development guide describes. [Snapshots](#snapshots--suspend--resume--restore-gke-opt-in)
-set `spec.operatingMode` on the `SandboxClaim`, so a published release is not
-enough for them.
+set `spec.operatingMode` on the `SandboxClaim`, so they need the CRDs and the
+controller of this repository.
 
 Then verify:
 

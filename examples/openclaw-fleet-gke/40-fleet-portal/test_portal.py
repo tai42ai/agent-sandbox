@@ -27,6 +27,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import pytest
+from kubernetes.client import ApiException
 from kubernetes.config import ConfigException
 
 PORTAL_PATH = os.path.join(os.path.dirname(__file__), "portal.py")
@@ -56,29 +57,63 @@ def portal(monkeypatch):
     return SimpleNamespace(module=module, crd=crd, client=module.app.test_client())
 
 
-def _serve(portal, claim_mode, sandbox_mode, true_condition):
-    """Make the API return alice's claim and its sandbox in the given modes."""
-    claim = {
-        "metadata": {"name": "oc-alice", "annotations": {
+def _serve(portal, claim_mode, sandbox_mode, true_condition, employees=("alice",)):
+    """Make the API return each employee's claim and its sandbox in the given
+    modes, and 404 for any other name."""
+    claims = {f"oc-{employee}": {
+        "metadata": {"name": f"oc-{employee}", "annotations": {
             portal.module.TOKEN_ANNOTATION: hashlib.sha256(b"s3cret").hexdigest()}},
         "spec": {"operatingMode": claim_mode},
-        "status": {"sandbox": {"name": "oc-alice-sbx"}},
-    }
-    sandbox = {
-        "metadata": {"name": "oc-alice-sbx"},
+        "status": {"sandbox": {"name": f"oc-{employee}-sbx"}},
+    } for employee in employees}
+    sandboxes = {f"oc-{employee}-sbx": {
+        "metadata": {"name": f"oc-{employee}-sbx"},
         "spec": {"operatingMode": sandbox_mode},
         "status": {"conditions": [{"type": true_condition, "status": "True"}]},
-    }
-    objects = {"sandboxclaims": claim, "sandboxes": sandbox}
-    portal.crd.get_namespaced_custom_object.side_effect = \
-        lambda group, version, namespace, plural, name: objects[plural]
-    portal.crd.list_namespaced_custom_object.return_value = {"items": [claim]}
+    } for employee in employees}
+    objects = {"sandboxclaims": claims, "sandboxes": sandboxes}
+
+    def get(group, version, namespace, plural, name):
+        if name not in objects[plural]:
+            raise ApiException(status=404)
+        return objects[plural][name]
+
+    portal.crd.get_namespaced_custom_object.side_effect = get
+    portal.crd.list_namespaced_custom_object.return_value = {"items": list(claims.values())}
 
 
-def _assert_only_claim_patched(portal, mode):
+def _pod(name, node="node-1", terminating=False):
+    return SimpleNamespace(
+        metadata=SimpleNamespace(uid=name, deletion_timestamp="now" if terminating else None),
+        spec=SimpleNamespace(node_name=node))
+
+
+def _serve_pods(portal, monkeypatch, pods, daemon_nodes=("node-1",), daemon_ok=True):
+    """Make the API return each employee's pods, and run a storage daemon on
+    each of the given nodes. Return the list of (action, pod) that the daemons
+    receive."""
+    def list_pods(namespace, label_selector, field_selector=None):
+        if label_selector != "app=storage-node-daemon":
+            return SimpleNamespace(items=pods[label_selector.partition("=")[2]])
+        return SimpleNamespace(items=[
+            SimpleNamespace(status=SimpleNamespace(pod_ip="192.0.2.1")) for node in daemon_nodes
+            if field_selector in (None, f"spec.nodeName={node}")])
+
+    daemon_calls = []
+
+    def post(url, json, headers, timeout):
+        daemon_calls.append((json["action"], json["pod_uid"]))
+        return SimpleNamespace(ok=daemon_ok, text="umount: target is busy")
+
+    portal.module.core.list_namespaced_pod.side_effect = list_pods
+    monkeypatch.setattr(portal.module.requests, "post", post)
+    return daemon_calls
+
+
+def _assert_only_claim_patched(portal, mode, employee="alice"):
     portal.crd.patch_namespaced_custom_object.assert_called_once_with(
         portal.module.GROUP, portal.module.VERSION, "test-ns", "sandboxclaims",
-        "oc-alice", {"spec": {"operatingMode": mode}})
+        f"oc-{employee}", {"spec": {"operatingMode": mode}})
 
 
 def _mock_unbind_before_patch(portal, monkeypatch):
@@ -119,7 +154,7 @@ def test_wake_patches_the_claim_after_the_suspended_pod_is_gone(portal, monkeypa
 
     wait_pod_gone = mock.Mock(side_effect=pod_gone)
     monkeypatch.setattr(portal.module, "wait_pod_gone", wait_pod_gone)
-    monkeypatch.setattr(portal.module, "pod_of", lambda employee, not_before: mock.Mock())
+    monkeypatch.setattr(portal.module, "pod_of", lambda employee: mock.Mock())
     monkeypatch.setattr(portal.module, "daemon_bind", mock.Mock())
     monkeypatch.setattr(portal.module, "wait_app_ready", lambda name, deadline: True)
 
@@ -128,6 +163,37 @@ def test_wake_patches_the_claim_after_the_suspended_pod_is_gone(portal, monkeypa
     assert response.status_code == 200
     wait_pod_gone.assert_called_once()
     _assert_only_claim_patched(portal, "Running")
+
+
+def test_wake_of_a_running_employee_binds_the_live_pod(portal, monkeypatch):
+    _serve(portal, "Running", "Running", "Ready")
+    daemon_calls = _serve_pods(portal, monkeypatch, {"alice": [_pod("alice-pod")]})
+    monkeypatch.setattr(portal.module, "WAKE_TIMEOUT", 1)
+    monkeypatch.setattr(portal.module, "wait_app_ready", lambda name, deadline: True)
+
+    response = portal.client.post("/employees/alice/wake", headers=HEADERS)
+
+    assert response.status_code == 200
+    assert daemon_calls == [("bind", "alice-pod")]
+
+
+def test_a_second_wake_binds_the_pod_that_the_first_one_started(portal, monkeypatch):
+    _serve(portal, "Suspended", "Suspended", "Suspended")
+    pods = {"alice": []}
+    daemon_calls = _serve_pods(portal, monkeypatch, pods)
+    monkeypatch.setattr(portal.module, "WAKE_TIMEOUT", 1)
+    monkeypatch.setattr(portal.module, "wait_app_ready", lambda name, deadline: True)
+
+    def start_pod(group, version, namespace, plural, name, body):
+        portal.module.get_claim("alice")["spec"].update(body["spec"])
+        pods["alice"] = pods["alice"] or [_pod("new-pod")]
+
+    portal.crd.patch_namespaced_custom_object.side_effect = start_pod
+
+    responses = [portal.client.post("/employees/alice/wake", headers=HEADERS) for _ in range(2)]
+
+    assert [response.status_code for response in responses] == [200, 200]
+    assert daemon_calls == [("bind", "new-pod"), ("bind", "new-pod")]
 
 
 def test_wake_fails_while_the_suspended_pod_is_still_there(portal, monkeypatch):

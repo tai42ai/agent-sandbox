@@ -175,16 +175,12 @@ def set_operating_mode(claim, mode: str):
         {"spec": {"operatingMode": mode}})
 
 
-def pod_of(employee: str, not_before: float = 0.0):
+def pod_of(employee: str):
     """The employee's sandbox pod (the claim label is stamped at adoption).
-
-    not_before filters out a terminating predecessor during wake/rebuild:
-    only pods created after that wall-clock instant qualify.
-    """
+    A terminating predecessor does not count."""
     pods = core.list_namespaced_pod(
         NAMESPACE, label_selector=f"{EMPLOYEE_LABEL}={employee}").items
-    live = [p for p in pods if p.metadata.deletion_timestamp is None
-            and p.metadata.creation_timestamp.timestamp() >= not_before]
+    live = [p for p in pods if p.metadata.deletion_timestamp is None]
     return live[0] if live else None
 
 
@@ -559,14 +555,14 @@ def wake_employee(employee):
     # has lost its workspace, so let it go before asking for a new one.
     if is_suspended(claim) and not wait_pod_gone(employee, WAKE_TIMEOUT):
         return jsonify(error="suspended pod did not terminate"), 504
-    wall0 = time.time()
     set_operating_mode(claim, "Running")
-    # The resumed pod is a NEW pod: it spin-waits again, so the workspace
-    # must be re-bound before OpenClaw restarts from persisted state.
+    # A resumed pod is a NEW pod: it spin-waits again, so the workspace
+    # must be re-bound before OpenClaw restarts from persisted state. If the
+    # employee is already awake, this repairs a lost bind of the running pod.
     deadline = time.time() + WAKE_TIMEOUT
     pod = None
     while time.time() < deadline and pod is None:
-        pod = pod_of(employee, not_before=wall0 - 1)
+        pod = pod_of(employee)
         if pod is not None and not pod.spec.node_name:
             pod = None  # wait for scheduling before asking its node to bind
         time.sleep(0.1) if pod is None else None

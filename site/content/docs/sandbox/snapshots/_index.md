@@ -20,7 +20,7 @@ This guide requires a GKE Autopilot cluster with a gVisor node pool. See [GKE Cl
 - The [Agent Sandbox Controller]({{< ref "/docs/getting_started/overview" >}}) with extensions, installed as [Install the controller](#install-the-controller) describes.
 - The [Sandbox Router](https://github.com/kubernetes-sigs/agent-sandbox/blob/main/clients/python/agentic-sandbox-client/sandbox-router/README.md) deployed in your cluster.
 - A `SandboxWarmPool` named `simple-sandbox-pool` applied to your cluster. See the [Python Runtime Sandbox]({{< ref "/docs/runtime-templates/python" >}}) guide for setup instructions.
-- The [Python SDK]({{< ref "/docs/python-client" >}}) installed: `pip install k8s-agent-sandbox`.
+- The [Python SDK]({{< ref "/docs/python-client" >}}) installed from a checkout of the source repository of this page: `pip install -e clients/python/agentic-sandbox-client`. The prerequisites in `clients/python/agentic-sandbox-client/k8s_agent_sandbox/gke_extensions/snapshots/README.md` say why the package on PyPI is not enough.
 
 ### Install the controller
 

@@ -108,7 +108,7 @@ This file, located in the parent directory (`clients/python/agentic-sandbox-clie
     source .venv/bin/activate
     ```
 
-2.  **Install Dependencies**:
+2.  **Install Dependencies**: Install the SDK from the root of this repository, not from PyPI. The `k8s-agent-sandbox` package on PyPI is released from `kubernetes-sigs/agent-sandbox`. Its version 1.0.14 sets `spec.operatingMode` on the `Sandbox`, and the controller of this repository sets that back, so the sandbox does not stay suspended.
 
     ```bash
     pip install kubernetes

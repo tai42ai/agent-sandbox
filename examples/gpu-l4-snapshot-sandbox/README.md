@@ -191,20 +191,21 @@ the only reliable proof of a restore.
 ## Use the Python SDK instead
 
 The [Python SDK snapshot extension](../../clients/python/agentic-sandbox-client/k8s_agent_sandbox/gke_extensions/snapshots/README.md)
-(`pip install k8s-agent-sandbox`) runs steps 6 to 8 for you. It creates the
-`PodSnapshotManualTrigger`, waits for the snapshot to become `Ready`, and
-sets `operatingMode`. The SDK works with a `SandboxClaim`, so it needs the
-agent-sandbox extensions. It sets the mode on the claim, so it also needs the
-CRDs and the controller of this repository. See
-[Deploying to cluster](../../docs/development.md#deploying-to-cluster). The
-SDK also needs a `SandboxTemplate` and a `SandboxWarmPool` that carry the pod template from `20-sandbox.yaml`.
-Keep the `gpu-snapshot-demo: l4` label so that the same
-`PodSnapshotPolicy` applies. Then call
-`sandbox = PodSnapshotSandboxClient().create_sandbox(warmpool=...)`,
-`sandbox.suspend()`, and `sandbox.resume()`. By default, `suspend()` takes
-a snapshot first. `resume()` restores from the latest `Ready` snapshot and
-reports its UID in the response. The measured results below come from the
-`kubectl` flow, not from the SDK.
+runs steps 6 to 8 for you. Install the SDK from this repository, as the
+extension's [prerequisites](../../clients/python/agentic-sandbox-client/k8s_agent_sandbox/gke_extensions/snapshots/README.md#prerequisites)
+describe. The extension creates the `PodSnapshotManualTrigger`, waits for the
+snapshot to become `Ready`, and sets `operatingMode`. The SDK works with a
+`SandboxClaim`, so it needs the agent-sandbox extensions. It sets the mode on
+the claim, so it also needs the CRDs and the controller of this repository.
+See [Deploying to cluster](../../docs/development.md#deploying-to-cluster).
+The SDK also needs a `SandboxTemplate` and a `SandboxWarmPool` that carry the
+pod template from `20-sandbox.yaml`. Keep the `gpu-snapshot-demo: l4` label so
+that the same `PodSnapshotPolicy` applies. Then call `sandbox =
+PodSnapshotSandboxClient().create_sandbox(warmpool=...)`, `sandbox.suspend()`,
+and `sandbox.resume()`. By default, `suspend()` takes a snapshot first.
+`resume()` restores from the latest `Ready` snapshot and reports its UID in
+the response. The measured results below come from the `kubectl` flow, not
+from the SDK.
 
 ## Measured results
 

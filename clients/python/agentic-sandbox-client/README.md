@@ -63,6 +63,8 @@ Before using the client in Gateway Mode or Tunnel Mode, deploy the `sandbox-rout
         pip install k8s-agent-sandbox
         ```
 
+        To suspend and resume sandboxes, install the SDK from this repository as the [Pod Snapshot extension](k8s_agent_sandbox/gke_extensions/snapshots/README.md#prerequisites) describes.
+
         If you are using [tracing with GCP](GCP.md#tracing-with-open-telemetry-and-google-cloud-trace), install with the optional tracing dependencies:
 
         ```bash

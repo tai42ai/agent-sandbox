@@ -127,6 +127,15 @@ def _mock_unbind_before_patch(portal, monkeypatch):
     return unbind_workspace
 
 
+def _hold_pod_lock(portal, employee):
+    """Make the employee's lock one that a request holds. Waiting for it
+    fails the test instead of blocking it."""
+    lock = mock.MagicMock()
+    lock.acquire.return_value = False
+    lock.__enter__.side_effect = AssertionError("the request waits for the lock")
+    portal.module.pod_locks[employee] = lock
+
+
 def _sweep_once(portal):
     sweeps = iter([None])
 
@@ -306,6 +315,22 @@ def test_requests_hold_the_lock_while_they_change_the_pod(
         portal.client.open(path, method=method, headers=HEADERS, json={"employee": "alice"})
 
     assert not portal.module.pod_lock("alice").locked()
+
+
+@pytest.mark.parametrize("method, path", [
+    ("POST", "/employees/{}/suspend"),
+    ("POST", "/employees/{}/wake"),
+    ("POST", "/employees/{}/rebuild"),
+    ("DELETE", "/employees/{}"),
+])
+def test_refused_requests_take_no_lock(portal, method, path):
+    _serve(portal, "Running", "Running", "Ready")
+    _hold_pod_lock(portal, "alice")
+
+    assert portal.client.open(path.format("alice"), method=method).status_code == 401
+    assert portal.client.open(path.format("nobody"), method=method).status_code == 404
+
+    assert list(portal.module.pod_locks) == ["alice"]
 
 
 @pytest.mark.parametrize("claim_mode, sandbox_mode, true_condition, want", [

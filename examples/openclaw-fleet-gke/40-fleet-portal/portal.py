@@ -106,16 +106,6 @@ def pod_lock(employee: str) -> threading.Lock:
     return pod_locks.setdefault(employee, threading.Lock())
 
 
-def holds_pod_lock(handler):
-    """Run a request handler, its read of the claim included, under the
-    employee's pod lock."""
-    @functools.wraps(handler)
-    def locked(employee):
-        with pod_lock(employee):
-            return handler(employee)
-    return locked
-
-
 def claim_name(employee: str) -> str:
     return f"oc-{employee}"
 
@@ -467,6 +457,35 @@ def authorized(claim) -> bool:
     return secrets.compare_digest(got, want)
 
 
+def authorized_claim(employee: str):
+    """Read the claim that the request is about. Return (claim, None), or
+    (None, error response) if it does not exist or the token does not fit."""
+    claim = get_claim(employee)
+    if claim is None:
+        return None, (jsonify(error="not found"), 404)
+    if not authorized(claim):
+        return None, (jsonify(error="unauthorized"), 401)
+    return claim, None
+
+
+def holds_pod_lock(handler):
+    """Run a request handler under the employee's pod lock and pass it the
+    claim.
+
+    A refused request must not wait for the lock or create one, so authorize
+    it first. The claim can change while the request waits, so read it again
+    under the lock."""
+    @functools.wraps(handler)
+    def locked(employee):
+        _, refusal = authorized_claim(employee)
+        if refusal:
+            return refusal
+        with pod_lock(employee):
+            claim, refusal = authorized_claim(employee)
+            return refusal or handler(employee, claim)
+    return locked
+
+
 @app.get("/healthz")
 def healthz():
     return "ok"
@@ -509,11 +528,9 @@ def create_employee():
 
 @app.get("/employees/<employee>")
 def get_employee(employee):
-    claim = get_claim(employee)
-    if claim is None:
-        return jsonify(error="not found"), 404
-    if not authorized(claim):
-        return jsonify(error="unauthorized"), 401
+    claim, refusal = authorized_claim(employee)
+    if refusal:
+        return refusal
     sandbox = sandbox_of(claim)
     return jsonify(employee=employee, state=derive_state(claim, sandbox),
                    sandbox=(sandbox or {}).get("metadata", {}).get("name"),
@@ -522,12 +539,7 @@ def get_employee(employee):
 
 @app.post("/employees/<employee>/suspend")
 @holds_pod_lock
-def suspend_employee(employee):
-    claim = get_claim(employee)
-    if claim is None:
-        return jsonify(error="not found"), 404
-    if not authorized(claim):
-        return jsonify(error="unauthorized"), 401
+def suspend_employee(employee, claim):
     sandbox = sandbox_of(claim)
     if sandbox is None:
         return jsonify(error="no sandbox"), 409
@@ -542,12 +554,7 @@ def suspend_employee(employee):
 
 @app.post("/employees/<employee>/wake")
 @holds_pod_lock
-def wake_employee(employee):
-    claim = get_claim(employee)
-    if claim is None:
-        return jsonify(error="not found"), 404
-    if not authorized(claim):
-        return jsonify(error="unauthorized"), 401
+def wake_employee(employee, claim):
     sandbox = sandbox_of(claim)
     if sandbox is None:
         return jsonify(error="no sandbox"), 409
@@ -579,15 +586,10 @@ def wake_employee(employee):
 
 @app.post("/employees/<employee>/rebuild")
 @holds_pod_lock
-def rebuild_employee(employee):
+def rebuild_employee(employee, claim):
     """Rolling-update primitive: swap the employee onto a fresh warm spare
     (which carries the CURRENT template image/resources). Downtime is the
     reported downtime_ms; identity (alias, token) and workspace persist."""
-    claim = get_claim(employee)
-    if claim is None:
-        return jsonify(error="not found"), 404
-    if not authorized(claim):
-        return jsonify(error="unauthorized"), 401
     annotations = {TOKEN_ANNOTATION:
                    (claim["metadata"].get("annotations") or {})
                    .get(TOKEN_ANNOTATION, "")}
@@ -610,12 +612,7 @@ def rebuild_employee(employee):
 
 @app.delete("/employees/<employee>")
 @holds_pod_lock
-def delete_employee(employee):
-    claim = get_claim(employee)
-    if claim is None:
-        return jsonify(error="not found"), 404
-    if not authorized(claim):
-        return jsonify(error="unauthorized"), 401
+def delete_employee(employee, claim):
     purge = request.args.get("purge", "").lower() == "true"
     unbind_workspace(employee)  # MUST precede the teardown trigger
     try:

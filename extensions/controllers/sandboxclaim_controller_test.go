@@ -9810,6 +9810,22 @@ func TestSandboxClaimNetworkPolicyWriteFails(t *testing.T) {
 	}
 }
 
+func TestSandboxClaimCreatesNetworkPolicyBeforeSandbox(t *testing.T) {
+	for _, mode := range []sandboxv1beta1.SandboxOperatingMode{sandboxv1beta1.SandboxOperatingModeRunning, sandboxv1beta1.SandboxOperatingModeSuspended} {
+		t.Run(string(mode), func(t *testing.T) {
+			baseClient := newOperatingModeFixture(mode, "", &extensionsv1beta1.SandboxClaimNetworkPolicy{Egress: egressTo(claimEgressCIDR)}).build(t)
+			var creates []string
+			require.NoError(t, reconcileTestClaim(context.Background(), t, recordWrites(baseClient, func(verb string, obj client.Object) {
+				if verb == "create" {
+					creates = append(creates, fmt.Sprintf("%T %s", obj, obj.GetName()))
+				}
+			})))
+			require.Equal(t, []string{"*v1.NetworkPolicy claim", "*v1beta1.Sandbox claim"}, creates)
+			require.Equal(t, mode, getTestSandboxes(t, baseClient)["claim"])
+		})
+	}
+}
+
 func TestSandboxClaimNetworkPolicyConflictIsRetried(t *testing.T) {
 	fixture := newOperatingModeFixture(sandboxv1beta1.SandboxOperatingModeRunning, sandboxv1beta1.SandboxOperatingModeSuspended,
 		&extensionsv1beta1.SandboxClaimNetworkPolicy{Egress: egressTo(claimEgressCIDR)})

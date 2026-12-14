@@ -211,7 +211,7 @@ func TestReconcileNetworkPolicy(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			claim := newNetworkPolicyClaim(tc.policy)
+			claim := newNetworkPolicyClaim(tc.policy.DeepCopy())
 			scheme := newScheme(t)
 			existing := make([]client.Object, 0, len(tc.existing))
 			for _, obj := range tc.existing {

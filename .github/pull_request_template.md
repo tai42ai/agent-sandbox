@@ -26,13 +26,12 @@ For breaking changes, ensure you describe the required actions clearly and the P
 <!--
 =======================================================================
 ⚠️ CONTRIBUTOR NOTICES (Please read before submitting)
-By submitting this PR, you acknowledge our [Contributing Guidelines](https://github.com/kubernetes-sigs/agent-sandbox/blob/main/CONTRIBUTING.md):
+By submitting this PR, you acknowledge our Contributing Guidelines (CONTRIBUTING.md):
 
 * CLA REQUIRED: You must sign the Kubernetes CLA before your PR can be reviewed.
 * AI REVIEWS:
-  * We use CodeRabbit for initial reviews. Do NOT click "Commit suggestion" in the GitHub UI, as AI bots cannot sign the CLA and will block your PR. Please apply suggestions locally instead.
+  * We use CodeRabbit for initial reviews. Do NOT click "Commit suggestion" in the GitHub UI, as AI bots cannot sign the CLA. Please apply suggestions locally instead.
   * Once automated reviews finish the first pass, please resolve their comments so maintainers can review your PR!
 * PR TAKEOVERS: To speed up delivery, maintainers may push final changes and directly merge your PR if it is close to completion.
-* STALE POLICY: PRs inactive for 15 days are marked stale and closed 15 days later.
 =======================================================================
 -->

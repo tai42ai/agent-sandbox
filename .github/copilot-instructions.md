@@ -13,7 +13,7 @@ Focus strictly on substantive findings tied to lines the PR actually modifies â€
 - The binding style and correctness gate is the repo's lint configuration (`make lint-go`, `make lint-api`). If existing linters and tests pass without flagging a line, treat residual style as author preference.
 
 **CLA Safety Reminder:**
-When offering code suggestions, always remind contributors **not** to click "Commit suggestion" in the GitHub UI (which adds the AI bot as co-author and breaks the CNCF/Kubernetes CLA check), and to apply the change locally instead.
+When offering code suggestions, always remind contributors **not** to click "Commit suggestion" in the GitHub UI (which adds the AI bot as co-author and breaks the CNCF/Kubernetes CLA requirement), and to apply the change locally instead.
 
 **Tone:**
 Succinct, constructive, and direct. Explain technical rationale clearly without conversational filler.

@@ -260,13 +260,13 @@ For information on the security model, trust boundaries, and mitigations of Agen
 
 This is a community-driven effort, and we welcome collaboration!
 
-**Note on PR Velocity:** To maintain high velocity and keep our queues clean, this project uses stale PR management (30-day auto-stale and 15-day auto-close for inactive PRs) and allows maintainers to fast-track or take over approved community PRs. Please read our [Contributing Guidelines](CONTRIBUTING.md) for our full code review and PR policies.
+**Note on PR Velocity:** To maintain high velocity, this project allows maintainers to fast-track or take over approved community PRs. Please read our [Contributing Guidelines](CONTRIBUTING.md) for our full code review and PR policies.
 
 ### AI-Assisted Code Reviews (Experimental)
 
 To help improve our review velocity, we are currently experimenting with AI-assisted code reviews using CodeRabbit as our automated first-pass reviewer. Here is the workflow:
 
-1. CodeRabbit will automatically review open PRs (skipping draft PRs and PRs without a signed CLA).
+1. CodeRabbit will automatically review open PRs (skipping draft PRs).
    * **⚠️ Important Contribution Note (CLA Requirement):** If you receive a code suggestion from CodeRabbit in your PR, please don't directly apply suggestions via the GitHub UI. It will set the AI bot as co-author and break the Kubernetes CLA requirements. For more information, read our [Contributing Guidelines](CONTRIBUTING.md). 
 1. **Interacting with CodeRabbit:** CodeRabbit provides high-level summaries and walkthroughs, and acts as an automated gatekeeper that approves the PR once all issues are resolved. You can interact with it by commenting `@coderabbitai` on your PR (e.g., `@coderabbitai review` to request an incremental re-review, or `@coderabbitai full review` to re-evaluate the entire PR from scratch).
 1. After automated review comments are addressed or marked resolved, maintainers will review the PR and provide final approval.

@@ -205,7 +205,7 @@ Running `dev/ci/presubmits/test-autogen-up-to-date` locally requires a clean wor
 
 ### Pull Requests
 
-A maintainer merges a pull request on GitHub after its review and its workflows pass. No bot merges pull requests or reacts to commands in comments such as `/label`.
+A maintainer merges a pull request on GitHub after its review and its workflows pass. No bot merges pull requests, marks inactive ones as stale, closes them, or reacts to commands in comments such as `/label`. No workflow checks the CLA.
 
 ### Release Process
 

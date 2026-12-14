@@ -9887,6 +9887,42 @@ func TestSandboxClaimResumeDeletesNetworkPolicyOfAbsentField(t *testing.T) {
 	}
 }
 
+// TestSandboxClaimAppliesNetworkPolicyWhileRunning covers a change of the claim's rules while its Pod runs.
+func TestSandboxClaimAppliesNetworkPolicyWhileRunning(t *testing.T) {
+	claimPolicy := &extensionsv1beta1.SandboxClaimNetworkPolicy{Egress: egressTo(claimEgressCIDR)}
+	testCases := []struct {
+		name   string
+		policy *extensionsv1beta1.SandboxClaimNetworkPolicy
+		former bool // whether a policy with the former rules stands
+	}{
+		{name: "rules added", policy: claimPolicy},
+		{name: "rules changed", policy: claimPolicy, former: true},
+		{name: "rules removed", former: true},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newOperatingModeFixture(sandboxv1beta1.SandboxOperatingModeRunning, sandboxv1beta1.SandboxOperatingModeRunning, tc.policy)
+			if tc.former {
+				fixture.policies = []client.Object{newClaimNetworkPolicy(fixture.claim, networkPolicySandbox, formerEgressCIDR)}
+			}
+			baseClient := fixture.build(t)
+			require.NoError(t, reconcileTestClaim(context.Background(), t, baseClient))
+
+			policy := getNetworkPolicy(t, baseClient, networkPolicySandbox)
+			if tc.policy == nil {
+				require.Nil(t, policy)
+			} else {
+				require.NotNil(t, policy)
+				require.Equal(t, tc.policy.Egress, policy.Spec.Egress)
+			}
+			require.Equal(t, sandboxv1beta1.SandboxOperatingModeRunning, getTestSandboxes(t, baseClient)[networkPolicySandbox])
+			ready := getTestClaimCondition(t, baseClient, sandboxv1beta1.SandboxConditionReady)
+			require.Equal(t, metav1.ConditionTrue, ready.Status)
+			require.Equal(t, int64(7), ready.ObservedGeneration)
+		})
+	}
+}
+
 // TestSandboxClaimForeignNetworkPolicy covers a policy with the Sandbox's name that another object controls.
 func TestSandboxClaimForeignNetworkPolicy(t *testing.T) {
 	testCases := []struct {

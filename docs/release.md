@@ -37,6 +37,8 @@ The generated manifests use the image `registry.k8s.io/agent-sandbox/agent-sandb
 
 The script [`dev/tools/generate-release-notes`](../dev/tools/generate-release-notes) generates release notes using the Gemini API. It gathers information and sends it to Gemini to create a summary. It reads the previous release and the Pull Requests from the `kubernetes-sigs/agent-sandbox` repository.
 
+The Installation section of the notes names the manifests of `kubernetes-sigs/agent-sandbox` and the `k8s-agent-sandbox` package on PyPI at the new tag. The release workflow publishes neither, so replace that section before you publish the notes.
+
 ### Information Used by Gemini
 
 Gemini uses the following information to generate release notes:

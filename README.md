@@ -133,8 +133,7 @@ To interact with the agent-sandbox programmatically from Go, use the Go SDK:
 go get sigs.k8s.io/agent-sandbox/clients/go/sandbox@latest
 ```
 
-The Go SDK currently ships from the repository's root Go module, so repository release tags such as `v0.1.0` are also the Go SDK versions.
-For detailed installation and usage instructions, please refer to the [Go SDK README](clients/go/README.md).
+For its versions and for detailed installation and usage instructions, please refer to the [Go SDK README](clients/go/README.md).
 
 ### Python SDK
 

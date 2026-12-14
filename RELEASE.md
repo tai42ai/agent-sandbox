@@ -1,10 +1,9 @@
 # Release Process
 
 `agent-sandbox` uses repository-level semantic version tags (for example, `v0.1.0`).
-Those tags are the source of truth for:
+Those tags are the source of truth for the controller and runtime daemon images, which the workflow that `v*` tags trigger publishes.
 
-- The Go SDK at `sigs.k8s.io/agent-sandbox/clients/go/sandbox`
-- The controller and runtime daemon images, published by the workflow that `v*` tags trigger
+They do not release the Go SDK. See [its versions](clients/go/README.md#versioning-and-releases).
 
 ## Repository Release Flow
 

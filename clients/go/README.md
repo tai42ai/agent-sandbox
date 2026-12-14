@@ -35,14 +35,15 @@ go get sigs.k8s.io/agent-sandbox/clients/go/sandbox
 
 ## Versioning and Releases
 
-The Go SDK is currently published from the repository's root Go module.
-That means repository tags such as `v0.1.0` are also the SDK versions for:
+The Go SDK is currently published from the root Go module, `sigs.k8s.io/agent-sandbox`.
+That path resolves to the `kubernetes-sigs/agent-sandbox` repository. The tags of
+that repository, such as `v0.1.0`, are the SDK versions for:
 
 ```bash
 go get sigs.k8s.io/agent-sandbox/clients/go/sandbox@v0.1.0
 ```
 
-To follow the most recent repository release, use:
+To follow the most recent release of that repository, use:
 
 ```bash
 go get sigs.k8s.io/agent-sandbox/clients/go/sandbox@latest

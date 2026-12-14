@@ -1,6 +1,6 @@
 # Release Guide
 
-This guide covers the release process for `agent-sandbox`: the release workflow, the images it publishes and the release notes.
+This guide covers the release process for `agent-sandbox`: the release workflow, the images it publishes, the installation manifests and the release notes.
 
 ## Release Workflow
 
@@ -21,9 +21,21 @@ git push origin vX.Y.Z
 > [!IMPORTANT]
 > The tag must be annotated (`git tag -a`): the version compiled into the binaries is read from annotated tags only.
 
+## Installation Manifests
+
+The workflow publishes images only. To generate the installation manifests in `release_assets/`, run:
+
+```sh
+make release-manifests TAG=vX.Y.Z
+```
+
+The generated manifests use the image `registry.k8s.io/agent-sandbox/agent-sandbox-controller:<tag>`, which this workflow does not publish. Replace it with the `ghcr.io` image above before you install the manifests or attach them to a GitHub Release.
+
+`make release-publish` is not part of this process. It creates a draft release in the `kubernetes-sigs/agent-sandbox` repository, with the generated manifests unchanged.
+
 ## Release Notes Generation
 
-`make release-publish` generates release notes using the Gemini API. The script [`dev/tools/generate-release-notes`](../dev/tools/generate-release-notes) gathers information and sends it to Gemini to create a summary.
+The script [`dev/tools/generate-release-notes`](../dev/tools/generate-release-notes) generates release notes using the Gemini API. It gathers information and sends it to Gemini to create a summary. It reads the previous release and the Pull Requests from the `kubernetes-sigs/agent-sandbox` repository.
 
 ### Information Used by Gemini
 

@@ -172,7 +172,8 @@ bump-chart-version:
 # Gemini model for release notes generation
 GEMINI_MODEL ?= gemini-3.7-flash
 
-# Publish a draft release to GitHub
+# Create a draft release in the kubernetes-sigs/agent-sandbox repository, with manifests that use the controller image
+# on registry.k8s.io
 # Usage: make release-publish TAG=vX.Y.Z GEMINI_MODEL=gemini-3.7-flash
 .PHONY: release-publish
 release-publish: install-gen-tools
@@ -181,7 +182,7 @@ release-publish: install-gen-tools
 	PATH="$(CURDIR)/bin:$(PATH)" go generate ./...
 	./dev/tools/release --tag=${TAG} --publish --model=${GEMINI_MODEL}
 
-# Generate release manifests only
+# Generate release manifests only. They use the controller image on registry.k8s.io
 # Usage: make release-manifests TAG=vX.Y.Z
 .PHONY: release-manifests
 release-manifests: install-gen-tools

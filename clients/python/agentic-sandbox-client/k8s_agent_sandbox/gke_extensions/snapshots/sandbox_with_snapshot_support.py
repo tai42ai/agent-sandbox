@@ -160,7 +160,6 @@ class SandboxWithSnapshotSupport(Sandbox):
 
         is_spec_suspended = spec_operating_mode == OPERATING_MODE_SUSPENDED
 
-        # TODO: Replace this with Suspended status when it's available
         if is_spec_suspended and pod_ips:
             logger.info(
                 f"Sandbox '{self.sandbox_id}' is in the process of suspending (spec.operatingMode='{OPERATING_MODE_SUSPENDED}' but podIPs still present)."

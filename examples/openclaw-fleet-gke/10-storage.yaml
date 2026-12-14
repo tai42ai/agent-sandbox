@@ -140,9 +140,12 @@ spec:
 
                   # Bind mount the kernel NFS Filestore directory. A second
                   # mount would stack on the first, and one unbind would
-                  # leave the workspace bound.
+                  # leave the workspace bound. A repeated bind succeeds only
+                  # for the same directory.
                   if not is_mounted(target):
                     subprocess.run(["mount", "--bind", source, target], check=True)
+                  elif not os.path.samefile(source, target):
+                    raise RuntimeError("another directory is already bound to this pod, unbind it first")
 
                   if is_readonly:
                     subprocess.run(["mount", "-o", "remount,ro,bind", target], check=True)

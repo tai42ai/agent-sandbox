@@ -501,7 +501,8 @@ portal, both worth a finalizer in production, as in
 1. **Always unbind before any pod teardown begins.** If the bind is still
    mounted when termination starts, the emptyDir cleanup deletes THROUGH
    it and wipes the employee's NFS workspace; if it is unbound first, the
-   workspace provably survives.
+   workspace provably survives. While the portal cannot unbind the
+   workspace, it refuses the teardown and leaves the pod running.
 2. **Pods deleted outside the portal wedge in `Terminating`.** Any path
    that bypasses the unbind (kubectl delete pod, a direct patch of the
    claim's `operatingMode`, namespace deletion, node drain) leaves the

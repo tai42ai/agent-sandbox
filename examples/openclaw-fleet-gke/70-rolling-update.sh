@@ -54,11 +54,15 @@ failures=0
 
 for emp in "${employees[@]}"; do
   start=$(date +%s%3N)
-  out=$(curl -sS -X POST "${PORTAL_URL}/employees/${emp}/rebuild" \
-    -H "Authorization: Bearer ${ADMIN_TOKEN}") || { echo "FAIL ${emp}"; failures=$((failures+1)); continue; }
-  end=$(date +%s%3N)
-  downtime=$(echo "${out}" | sed -n 's/.*"downtime_ms": *\([0-9]*\).*/\1/p')
-  echo "${emp}: downtime=${downtime:-?}ms wall=$((end - start))ms"
+  if out=$(curl -fsS -X POST "${PORTAL_URL}/employees/${emp}/rebuild" \
+    -H "Authorization: Bearer ${ADMIN_TOKEN}"); then
+    end=$(date +%s%3N)
+    downtime=$(echo "${out}" | sed -n 's/.*"downtime_ms": *\([0-9]*\).*/\1/p')
+    echo "${emp}: downtime=${downtime:-?}ms wall=$((end - start))ms"
+  else
+    echo "FAIL ${emp}"
+    failures=$((failures+1))
+  fi
   sleep "${interval}"
 done
 

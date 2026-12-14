@@ -128,7 +128,13 @@ def _mock_unbind_before_patch(portal, monkeypatch):
 
 
 def _sweep_once(portal):
-    with mock.patch("time.sleep", side_effect=[None, _Stop()]):
+    sweeps = iter([None])
+
+    def sleep(seconds):
+        if seconds == 30 and next(sweeps, _Stop) is _Stop:  # the pause before a sweep
+            raise _Stop()
+
+    with mock.patch("time.sleep", sleep):
         with pytest.raises(_Stop):
             portal.module.idle_sweeper()
 
@@ -142,6 +148,45 @@ def test_suspend_unbinds_the_workspace_then_patches_the_claim(portal, monkeypatc
 
     assert response.status_code == 200
     unbind_workspace.assert_called_once_with("alice")
+    _assert_only_claim_patched(portal, "Suspended")
+
+
+@pytest.mark.parametrize("daemon", [{"daemon_nodes": ()}, {"daemon_ok": False}],
+                         ids=["no daemon on the node", "daemon answers 500"])
+@pytest.mark.parametrize("method, path", [
+    ("POST", "/employees/alice/suspend"),
+    ("POST", "/employees/alice/rebuild"),
+    ("DELETE", "/employees/alice"),
+    (None, "idle sweeper"),
+])
+def test_nothing_is_torn_down_while_the_workspace_cannot_be_unbound(
+        portal, monkeypatch, method, path, daemon):
+    _serve(portal, "Running", "Running", "Ready")
+    _serve_pods(portal, monkeypatch, {"alice": [_pod("alice-pod")]}, **daemon)
+    portal.module.last_activity["alice"] = 0
+    portal.module.app.testing = False  # answer 500, as the server does
+    monkeypatch.setattr(portal.module, "WAKE_TIMEOUT", 1)
+
+    if method is None:
+        _sweep_once(portal)
+    else:
+        with mock.patch("time.sleep"):
+            response = portal.client.open(path, method=method, headers=HEADERS)
+        assert response.status_code == 500
+
+    portal.crd.patch_namespaced_custom_object.assert_not_called()
+    portal.crd.delete_namespaced_custom_object.assert_not_called()
+
+
+def test_the_live_pod_is_unbound_when_a_terminating_pod_is_listed_first(portal, monkeypatch):
+    _serve(portal, "Running", "Running", "Ready")
+    daemon_calls = _serve_pods(portal, monkeypatch, {
+        "alice": [_pod("old-pod", terminating=True), _pod("live-pod")]})
+    portal.module.last_activity["alice"] = 0
+
+    _sweep_once(portal)
+
+    assert daemon_calls == [("unbind", "live-pod")]
     _assert_only_claim_patched(portal, "Suspended")
 
 
@@ -215,6 +260,17 @@ def test_idle_sweeper_unbinds_the_workspace_then_patches_the_claim(portal, monke
 
     unbind_workspace.assert_called_once_with("alice")
     _assert_only_claim_patched(portal, "Suspended")
+
+
+def test_idle_sweeper_goes_on_after_an_employee_it_cannot_suspend(portal, monkeypatch):
+    _serve(portal, "Running", "Running", "Ready", employees=("alice", "bob"))
+    _serve_pods(portal, monkeypatch, {
+        "alice": [_pod("alice-pod", node="node-without-daemon")], "bob": [_pod("bob-pod")]})
+    portal.module.last_activity.update(alice=0, bob=0)
+
+    _sweep_once(portal)
+
+    _assert_only_claim_patched(portal, "Suspended", employee="bob")
 
 
 def test_idle_sweeper_skips_an_employee_whose_pod_a_request_is_changing(portal):

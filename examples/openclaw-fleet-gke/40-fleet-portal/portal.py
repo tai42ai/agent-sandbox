@@ -216,7 +216,8 @@ def daemon_bind(pod, employee: str, action: str = "bind", retries: int = 60):
 
 
 def pod_of_any(employee: str):
-    """Like pod_of, but includes terminating pods (needed for teardown)."""
+    """Like pod_of, but includes terminating pods (needed to wait until the
+    employee has none)."""
     pods = core.list_namespaced_pod(
         NAMESPACE, label_selector=f"{EMPLOYEE_LABEL}={employee}").items
     return pods[0] if pods else None
@@ -235,14 +236,14 @@ def unbind_workspace(employee: str):
     moments; writes to NEW files in the sub-second gap before SIGTERM land
     on the local emptyDir and are discarded — acceptable for suspend and
     rebuild, where the process is being stopped anyway.
+
+    Raise if the daemon cannot unbind the workspace. The bind may still be
+    present then, so the caller must not go on to the teardown.
     """
-    pod = pod_of_any(employee)
-    if pod is None or pod.metadata.deletion_timestamp is not None:
-        return
-    try:
-        daemon_bind(pod, employee, action="unbind", retries=3)
-    except Exception as e:  # noqa: BLE001 - already-unmounted is fine
-        print(f"unbind {employee}: {e}", flush=True)
+    pod = pod_of(employee)
+    if pod is None or not pod.spec.node_name:
+        return  # no pod, or not on a node yet: nothing is bound
+    daemon_bind(pod, employee, action="unbind", retries=3)
 
 
 def start_suspend(employee: str, claim):
@@ -666,6 +667,8 @@ def idle_sweeper():
                     continue  # a request is changing the pod: not idle
                 try:
                     suspend_if_idle(employee)
+                except Exception as e:  # noqa: BLE001 - still running, the next sweep retries
+                    print(f"sweeper: could not suspend {employee}: {e}", flush=True)
                 finally:
                     lock.release()
         except Exception as e:  # noqa: BLE001 - keep the daemon thread alive

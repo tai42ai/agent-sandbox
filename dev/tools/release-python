@@ -44,7 +44,7 @@ def main():
     # Idempotency: Check if tag already exists locally and push tag
     create_and_push_tag(tag, remote=remote)
 
-    print("✅ Done! The 'pypi-publish' GitHub Action should now be running.")
+    print(f"✅ Done! Pushed tag {tag}.")
 
 
 if __name__ == "__main__":

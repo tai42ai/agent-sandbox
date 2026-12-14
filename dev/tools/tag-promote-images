@@ -278,9 +278,9 @@ def main():
 
     # --- Step 1: Create and Push Tag ---
     if not args.skip_tagging:
-        print(f"--- Step 1: Handling Git Tag {tag} and Publish to PyPI---")
+        print(f"--- Step 1: Handling Git Tag {tag} ---")
         create_and_push_tag(tag, remote=remote_agent_sandbox)
-        print("✅ Done! The 'pypi-publish' GitHub Action should now be running.")
+        print(f"✅ Done! Pushed tag {tag}.")
         if args.only_tagging:
             print("ℹ️ Exiting early (--only-tagging is active).")
             sys.exit(0)

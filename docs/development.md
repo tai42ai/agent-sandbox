@@ -194,8 +194,8 @@ You can add commands in PRs/issues to trigger certain actions, see [Prow command
 
 This repo uses squash merge by default. If you need to retain separate commits in a PR when it merges, use the `/label tide/merge-method-rebase` command to change the merge method.
 
-@k8s-ci-robot doesn't handle GitHub Actions in presubmits, so [GitHub Workflows](../.github/workflows) should contain only non-presubmit jobs.
+The [`gate.yml`](../.github/workflows/gate.yml) GitHub workflow runs `make lint-go`, `make lint-api`, `make test-unit` and `make build` on every pull request and on every push to the `main` branch.
 
 ### Release Process
 
-For information about image registries, image promotion, and the automated release workflow, see the [Release Guide](release.md).
+For information about the released images and the release workflow, see the [Release Guide](release.md).

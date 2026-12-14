@@ -3,8 +3,6 @@ bin/
 # Ignore python cache files
 **/__pycache__/
 
-# Local Netlify folder
-.netlify
 # Added by goreleaser init:
 dist/
 release_assets/

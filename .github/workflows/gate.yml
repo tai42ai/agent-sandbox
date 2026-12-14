@@ -1,0 +1,49 @@
+name: Gate
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+# To cancel running workflow when new commits pushed in a pull request
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: Lint, test and build
+    # The CI_RUNNER repository variable names another runner.
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # The Python packages under test take their version from the tags.
+
+      # setuptools-scm fails on a tag whose suffix is no Python version, such as
+      # v1.2.3-example.1; without those tags it reads the plain release below.
+      - name: Drop suffixed tags from the checkout
+        run: git tag --list 'v*-*' | xargs --no-run-if-empty git tag --delete
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13" # test-unit skips the suites that need a newer Python than it runs on.
+
+      - run: make lint-go
+
+      - run: make lint-api
+        if: ${{ !cancelled() }}
+
+      - run: make test-unit
+        if: ${{ !cancelled() }}
+
+      - run: make build
+        if: ${{ !cancelled() }}

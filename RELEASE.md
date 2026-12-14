@@ -5,16 +5,13 @@ Those tags are the source of truth for:
 
 - Controller manifests published on GitHub Releases
 - The Go SDK at `sigs.k8s.io/agent-sandbox/clients/go/sandbox`
-- The Python SDK workflows that are triggered by `v*` tags
+- The controller and runtime daemon images, published by the workflow that `v*` tags trigger
 
 ## Repository Release Flow
 
 The project is released on an as-needed basis. The current process is:
 
-1. Run `make release-promote TAG=vX.Y.Z` to create the repository tag, wait for the tagged image to be pushed, and generate the image promotion PR. Creating the Git tag also triggers the Python SDK workflows.
-1. Wait for the image promotion PR to be approved and merged.
-1. Run `make release-publish TAG=vX.Y.Z` to generate the release manifests and publish the GitHub Release as a draft.
-1. Review and edit the draft GitHub Release, then publish it.
-1. Approve the Python publishing workflow manually.
+1. Push an annotated tag `vX.Y.Z`. Its push triggers the [release workflow](.github/workflows/release-images.yml), which builds and publishes the images.
+1. Once the workflow has finished, publish the GitHub Release on the tag.
 
-These steps are being automated in [GitHub Actions](https://github.com/kubernetes-sigs/agent-sandbox/blob/main/.github/workflows/release.yml) so that a release only requires adding a repository tag.
+See the [Release Guide](docs/release.md) for the details.

@@ -576,7 +576,7 @@ class SandboxHandle:
 
   @property
   def is_suspended(self) -> bool:
-    """Whether the Sandbox's ``spec.operatingMode`` is ``Suspended``."""
+    """Whether the SandboxClaim's ``spec.operatingMode`` is ``Suspended``."""
     return bool(self._snapshot_sandbox().is_suspended())
 
   def release(self) -> None:

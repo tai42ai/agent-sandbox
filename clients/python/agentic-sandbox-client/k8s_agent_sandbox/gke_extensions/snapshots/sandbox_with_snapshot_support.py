@@ -13,17 +13,12 @@
 # limitations under the License.
 
 import logging
-from typing import Any, cast
+from typing import Any
 
 from kubernetes.client import ApiException
 from pydantic import BaseModel
 
-from k8s_agent_sandbox.constants import (
-    PODSNAPSHOT_NAME_ANNOTATION,
-    SANDBOX_API_GROUP,
-    SANDBOX_API_VERSION,
-    SANDBOX_PLURAL_NAME,
-)
+from k8s_agent_sandbox.constants import PODSNAPSHOT_NAME_ANNOTATION
 from k8s_agent_sandbox.exceptions import SnapshotNotFoundError
 from k8s_agent_sandbox.metrics import (
     sandbox_client_resume_latency_ms,
@@ -50,6 +45,8 @@ logger = logging.getLogger(__name__)
 
 OPERATING_MODE_RUNNING = "Running"
 OPERATING_MODE_SUSPENDED = "Suspended"
+
+CLAIM_NAME_NOT_SET = "Cannot use SandboxClaim: claim_name is not set"
 
 
 class SuspendResponse(BaseModel):
@@ -131,26 +128,21 @@ class SandboxWithSnapshotSupport(Sandbox):
 
     def is_suspended(self) -> bool:
         """
-        Checks if the sandbox is currently suspended by inspecting the Sandbox CR.
-        A sandbox is considered suspended if the spec.operatingMode is set to Suspended.
+        Checks if the sandbox is currently suspended by inspecting the SandboxClaim.
+        A sandbox is considered suspended if the claim's spec.operatingMode is set to Suspended.
+        The controller copies that value to the Sandbox, which can lag behind the claim.
         """
         try:
-            # Custom-object responses are typed ``object`` by the generated
-            # client (kubernetes >= 37); they are the decoded JSON dict.
-            sandbox_cr = cast(
-                dict[str, Any],
-                self.k8s_helper.custom_objects_api.get_namespaced_custom_object(
-                    group=SANDBOX_API_GROUP,
-                    version=SANDBOX_API_VERSION,
-                    namespace=self.namespace,
-                    plural=SANDBOX_PLURAL_NAME,
-                    name=self.sandbox_id,
-                ),
-            )
-            spec_operating_mode = sandbox_cr.get("spec", {}).get(
+            claim_name = self.claim_name
+            if not claim_name:
+                raise RuntimeError(CLAIM_NAME_NOT_SET)
+            claim = self.k8s_helper.get_sandbox_claim(claim_name, self.namespace)
+            if claim is None:
+                raise RuntimeError(f"SandboxClaim '{claim_name}' not found")
+            spec_operating_mode = claim.get("spec", {}).get(
                 "operatingMode", OPERATING_MODE_RUNNING
             )
-            pod_ips = sandbox_cr.get("status", {}).get("podIPs")
+            pod_ips = claim.get("status", {}).get("sandbox", {}).get("podIPs")
 
             is_spec_suspended = spec_operating_mode == OPERATING_MODE_SUSPENDED
 
@@ -171,14 +163,26 @@ class SandboxWithSnapshotSupport(Sandbox):
             )
             return False
 
+    def _patch_claim_spec(self, spec: dict[str, Any]) -> None:
+        claim_name = self.claim_name
+        if not claim_name:
+            raise RuntimeError(CLAIM_NAME_NOT_SET)
+        self.k8s_helper.patch_sandbox_claim(
+            claim_name, self.namespace, {"spec": spec}
+        )
+
     def _set_operating_mode(self, operating_mode: str) -> None:
-        self.k8s_helper.custom_objects_api.patch_namespaced_custom_object(
-            group=SANDBOX_API_GROUP,
-            version=SANDBOX_API_VERSION,
-            namespace=self.namespace,
-            plural=SANDBOX_PLURAL_NAME,
-            name=self.sandbox_id,
-            body={"spec": {"operatingMode": operating_mode}},
+        """Sets the mode on the SandboxClaim. The controller overwrites a mode set on the Sandbox."""
+        self._patch_claim_spec({"operatingMode": operating_mode})
+
+    def _set_restore_annotation(self, snapshot_uid: str | None) -> None:
+        """Pins the snapshot that the next pod restores from. None removes the pin."""
+        self._patch_claim_spec(
+            {
+                "additionalPodMetadata": {
+                    "annotations": {PODSNAPSHOT_NAME_ANNOTATION: snapshot_uid}
+                }
+            }
         )
 
     def _get_latest_snapshot_uid(self) -> str | None:
@@ -204,6 +208,15 @@ class SandboxWithSnapshotSupport(Sandbox):
         Returns:
             SuspendResponse: An object containing the success status, potential snapshot response, and any error details.
         """
+        if not self.claim_name:
+            logger.error(f"Cannot suspend Sandbox '{self.sandbox_id}': {CLAIM_NAME_NOT_SET}")
+            return SuspendResponse(
+                success=False,
+                snapshot_response=None,
+                error_reason=CLAIM_NAME_NOT_SET,
+                error_code=ERROR_CODE,
+            )
+
         if self.is_suspended():
             logger.info(f"Sandbox '{self.sandbox_id}' is already suspended.")
             self._skip_latency_metric = True
@@ -414,6 +427,16 @@ class SandboxWithSnapshotSupport(Sandbox):
         Returns:
             ResumeResponse: An object containing the success status, restoration details, and any error information.
         """
+        if not self.claim_name:
+            logger.error(f"Cannot resume Sandbox '{self.sandbox_id}': {CLAIM_NAME_NOT_SET}")
+            return ResumeResponse(
+                success=False,
+                restored_from_snapshot=False,
+                snapshot_uid=None,
+                error_reason=CLAIM_NAME_NOT_SET,
+                error_code=ERROR_CODE,
+            )
+
         if not self.is_suspended():
             logger.info(f"Sandbox '{self.sandbox_id}' is already running (not suspended).")
             self._skip_latency_metric = True
@@ -440,17 +463,7 @@ class SandboxWithSnapshotSupport(Sandbox):
             )
 
         try:
-            body = {
-                "spec": {
-                    "additionalPodMetadata": {
-                        "annotations": {PODSNAPSHOT_NAME_ANNOTATION: None}
-                    }
-                }
-            }
-            claim_name = self.claim_name
-            if not claim_name:
-                raise RuntimeError("Cannot patch SandboxClaim: claim_name is not set")
-            self.k8s_helper.patch_sandbox_claim(claim_name, self.namespace, body)
+            self._set_restore_annotation(None)
         except Exception as e:
             logger.error(f"Failed to clean up restore annotation before resuming: {e}")
             return ResumeResponse(
@@ -501,6 +514,16 @@ class SandboxWithSnapshotSupport(Sandbox):
     @record_latency(sandbox_client_restore_latency_ms)
     def restore(self, snapshot_uid: str, sandbox_ready_timeout: int = 180) -> RestorationResponse:
         """Restores this sandbox from a specific snapshot."""
+        if not self.claim_name:
+            logger.error(f"Cannot restore Sandbox '{self.sandbox_id}': {CLAIM_NAME_NOT_SET}")
+            return RestorationResponse(
+                success=False,
+                restored_from_snapshot=False,
+                snapshot_uid=snapshot_uid,
+                error_reason=CLAIM_NAME_NOT_SET,
+                error_code=ERROR_CODE,
+            )
+
         try:
             self._verify_snapshot_exists(snapshot_uid)
 
@@ -514,17 +537,7 @@ class SandboxWithSnapshotSupport(Sandbox):
                     error_code=ERROR_CODE,
                 )
 
-            body = {
-                "spec": {
-                    "additionalPodMetadata": {
-                        "annotations": {PODSNAPSHOT_NAME_ANNOTATION: snapshot_uid}
-                    }
-                }
-            }
-            claim_name = self.claim_name
-            if not claim_name:
-                raise RuntimeError("Cannot patch SandboxClaim: claim_name is not set")
-            self.k8s_helper.patch_sandbox_claim(claim_name, self.namespace, body)
+            self._set_restore_annotation(snapshot_uid)
 
             if not wait_for_sandbox_propagation(
                 self.k8s_helper, self.namespace, self.sandbox_id, snapshot_uid

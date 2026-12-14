@@ -17,7 +17,7 @@ This guide requires a GKE Autopilot cluster with a gVisor node pool. See [GKE Cl
 
 - A GKE Autopilot cluster with a gVisor node pool and necessary CRDs applied.
 - Google Cloud credentials configured in your environment.
-- The [Agent Sandbox Controller]({{< ref "/docs/getting_started/overview" >}}) installed.
+- The [Agent Sandbox Controller]({{< ref "/docs/getting_started/overview" >}}) installed, with a `SandboxClaim` CRD that has the `spec.operatingMode` field.
 - The [Sandbox Router](https://github.com/kubernetes-sigs/agent-sandbox/blob/main/clients/python/agentic-sandbox-client/sandbox-router/README.md) deployed in your cluster.
 - A `SandboxWarmPool` named `simple-sandbox-pool` applied to your cluster. See the [Python Runtime Sandbox]({{< ref "/docs/runtime-templates/python" >}}) guide for setup instructions.
 - The [Python SDK]({{< ref "/docs/python-client" >}}) installed: `pip install k8s-agent-sandbox`.
@@ -67,13 +67,13 @@ assert snapshot_response is not None
 print(f"Snapshot saved with ID: {snapshot_response.snapshot_uid}")
 
 # 5. Suspend the Sandbox
-# This takes a snapshot and sets the Sandbox's operatingMode to Suspended.
+# This takes a snapshot and sets the SandboxClaim's operatingMode to Suspended.
 suspend_result = sandbox.suspend(snapshot_before_suspend=True)
 assert suspend_result.success
 sleep()
 
 # 6. Later, Resume the Sandbox
-# This sets the Sandbox's operatingMode back to Running and automatically restores the latest state.
+# This sets the SandboxClaim's operatingMode back to Running and automatically restores the latest state.
 resume_result = sandbox.resume()
 assert resume_result.success
 assert resume_result.restored_from_snapshot

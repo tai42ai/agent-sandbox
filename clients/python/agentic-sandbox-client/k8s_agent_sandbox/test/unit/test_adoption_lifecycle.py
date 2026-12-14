@@ -213,12 +213,13 @@ def test_adoption_after_successful_snapshot_restore(environment):
     sandbox = client.create_sandbox('pool-a', claim_name='workflow-a', adopt_existing=True)
     original_uid = api.objects[(C.CLAIM_PLURAL_NAME, 'default', 'workflow-a')]['metadata']['uid']
     assert sandbox.snapshots.create('diagnostic').success
-    api.objects[(C.SANDBOX_PLURAL_NAME, 'default', 'sandbox-a')]['spec']['operatingMode'] = 'Suspended'
+    api.objects[(C.CLAIM_PLURAL_NAME, 'default', 'workflow-a')]['spec']['operatingMode'] = 'Suspended'
     api.objects[(C.SANDBOX_PLURAL_NAME, 'default', 'sandbox-a')]['status']['podIPs'] = []
     restored = sandbox.restore('snapshot-a', sandbox_ready_timeout=1)
     assert restored.success and restored.restored_from_snapshot
     claim = api.objects[(C.CLAIM_PLURAL_NAME, 'default', 'workflow-a')]
     assert claim['metadata']['uid'] == original_uid
+    assert claim['spec']['operatingMode'] == 'Running'
     assert claim['spec']['additionalPodMetadata']['annotations'][C.PODSNAPSHOT_NAME_ANNOTATION] == 'snapshot-a'
     retry_client = PodSnapshotSandboxClient()
     retry = retry_client.create_sandbox('pool-a', claim_name='workflow-a', adopt_existing=True)

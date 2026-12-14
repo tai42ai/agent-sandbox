@@ -16,7 +16,9 @@ This class wraps the base `Sandbox` to seamlessly provide snapshot capabilities.
 
 - **Suspend**: Terminates the Pod. It can optionally take a snapshot immediately before suspending (enabled by default).
 - **Resume**: Recreates the pod, automatically restoring its state from the most recent available snapshot.
-- **Is Suspended**: Checks if the sandbox is currently suspended (i.e., spec.operatingMode is set to `Suspended`).
+- **Is Suspended**: Checks if the sandbox is currently suspended (i.e., the `SandboxClaim`'s `spec.operatingMode` is set to `Suspended`).
+
+Suspend and Resume set `spec.operatingMode` on the `SandboxClaim`, and the controller copies it to the `Sandbox`. The controller overwrites a mode that you set on the `Sandbox` of a claim.
 
 > **Note**: A sandbox can only be restored from its own previous snapshots (via the Suspend/Resume lifecycle). A new or different sandbox cannot be restored from the snapshot of another sandbox.
 
@@ -55,12 +57,12 @@ try:
     else:
         print(f"Snapshot failed: {response.error_reason}")
 
-    # Suspend the sandbox (automatically takes a snapshot and sets operatingMode to Suspended)
+    # Suspend the sandbox (automatically takes a snapshot and sets the claim's operatingMode to Suspended)
     print("Suspending sandbox...")
     suspend_response = sandbox.suspend(snapshot_before_suspend=True)
     if suspend_response.success:
         print("Sandbox suspended successfully.")
-    # Resume the sandbox (sets operatingMode to Running and restores from the latest snapshot)
+    # Resume the sandbox (sets the claim's operatingMode to Running and restores from the latest snapshot)
     print("Resuming sandbox...")
     resume_response = sandbox.resume()
     if resume_response.success:
@@ -118,7 +120,9 @@ This file, located in the parent directory (`clients/python/agentic-sandbox-clie
 - For detailed setup instructions, refer to the [GKE Pod Snapshots public documentation](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/pod-snapshots).
 - Ensure a GCS bucket is configured to store the pod snapshot states and that the necessary IAM permissions are applied.
 
-4.  **CRDs**: `PodSnapshotStorageConfig`, `PodSnapshotPolicy` CRDs must be applied. As a requirement, the label `agents.x-k8s.io/sandbox-name-hash` must be added to the `PodSnapshotPolicy` grouping rules.
+4.  **Agent Sandbox Controller**: The installed `SandboxClaim` CRD must have the `spec.operatingMode` field. To check, run `kubectl explain sandboxclaim.spec.operatingMode`.
+
+5.  **CRDs**: `PodSnapshotStorageConfig`, `PodSnapshotPolicy` CRDs must be applied. As a requirement, the label `agents.x-k8s.io/sandbox-name-hash` must be added to the `PodSnapshotPolicy` grouping rules.
 
     Example `PodSnapshotPolicy`:
 

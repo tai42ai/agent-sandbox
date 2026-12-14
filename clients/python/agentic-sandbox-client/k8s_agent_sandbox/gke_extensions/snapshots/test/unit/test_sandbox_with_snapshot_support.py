@@ -27,10 +27,7 @@ from k8s_agent_sandbox.constants import (
     PODSNAPSHOT_PLURAL,
     PODSNAPSHOT_POD_NAME_ANNOTATION,
     PODSNAPSHOTMANUALTRIGGER_PLURAL,
-    SANDBOX_API_GROUP,
-    SANDBOX_API_VERSION,
     SANDBOX_NAME_HASH_LABEL,
-    SANDBOX_PLURAL_NAME,
 )
 from k8s_agent_sandbox.exceptions import SnapshotNotFoundError
 from k8s_agent_sandbox.gke_extensions.snapshots.sandbox_with_snapshot_support import (
@@ -1138,14 +1135,10 @@ class TestSandboxWithSnapshotSupport(unittest.TestCase):
             after_count = prometheus_client.REGISTRY.get_sample_value('sandbox_client_suspend_latency_ms_count', labels={'status': 'success'}) or 0.0
             self.assertEqual(after_count, before_count + 1.0)
             self.assertTrue(result.success)
-            self.mock_k8s_helper.custom_objects_api.patch_namespaced_custom_object.assert_called_once_with(
-                group=SANDBOX_API_GROUP,
-                version=SANDBOX_API_VERSION,
-                namespace=self.sandbox.namespace,
-                plural=SANDBOX_PLURAL_NAME,
-                name=self.sandbox.sandbox_id,
-                body={"spec": {"operatingMode": "Suspended"}},
+            self.mock_k8s_helper.patch_sandbox_claim.assert_called_once_with(
+                "test-claim", "test-ns", {"spec": {"operatingMode": "Suspended"}}
             )
+            self.mock_k8s_helper.custom_objects_api.patch_namespaced_custom_object.assert_not_called()
             self.sandbox.connector.close.assert_called_once()
             self.assertIsNone(self.sandbox._pod_name)
 
@@ -1161,7 +1154,7 @@ class TestSandboxWithSnapshotSupport(unittest.TestCase):
 
         self.assertTrue(result.success)
         self.assertIsNone(result.snapshot_response)
-        self.mock_k8s_helper.custom_objects_api.patch_namespaced_custom_object.assert_called_once()
+        self.mock_k8s_helper.patch_sandbox_claim.assert_called_once()
         self.sandbox.connector.close.assert_called_once()
         self.assertIsNone(self.sandbox._pod_name)
 
@@ -1180,7 +1173,7 @@ class TestSandboxWithSnapshotSupport(unittest.TestCase):
         self.assertIsNone(result.snapshot_response)
         mock_wait.assert_not_called()
         self.mock_k8s_helper.core_v1_api.read_namespaced_pod.assert_not_called()
-        self.mock_k8s_helper.custom_objects_api.patch_namespaced_custom_object.assert_called_once()
+        self.mock_k8s_helper.patch_sandbox_claim.assert_called_once()
         self.sandbox.connector.close.assert_called_once()
         self.assertIsNone(self.sandbox._pod_name)
 
@@ -1221,7 +1214,7 @@ class TestSandboxWithSnapshotSupport(unittest.TestCase):
             self.assertFalse(result.success)
             self.assertIn("Pod not found", result.error_reason)
             # Ensure we don't scale down the replica state if the snapshot fails
-            self.mock_k8s_helper.custom_objects_api.patch_namespaced_custom_object.assert_not_called()
+            self.mock_k8s_helper.patch_sandbox_claim.assert_not_called()
 
     @patch(
         "k8s_agent_sandbox.gke_extensions.snapshots.sandbox_with_snapshot_support.wait_for_pod_ready"
@@ -1235,7 +1228,7 @@ class TestSandboxWithSnapshotSupport(unittest.TestCase):
             mock_list.return_value = ListSnapshotResult(
                 success=True, snapshots=[], error_reason="", error_code=0
             )
-            self.mock_k8s_helper.custom_objects_api.patch_namespaced_custom_object.return_value = {
+            self.mock_k8s_helper.patch_sandbox_claim.return_value = {
                 "status": "patched"
             }
 
@@ -1246,14 +1239,10 @@ class TestSandboxWithSnapshotSupport(unittest.TestCase):
             self.assertEqual(after_count, before_count + 1.0)
             self.assertTrue(result.success)
             self.assertFalse(result.restored_from_snapshot)
-            self.mock_k8s_helper.custom_objects_api.patch_namespaced_custom_object.assert_called_once_with(
-                group=SANDBOX_API_GROUP,
-                version=SANDBOX_API_VERSION,
-                namespace=self.sandbox.namespace,
-                plural=SANDBOX_PLURAL_NAME,
-                name=self.sandbox.sandbox_id,
-                body={"spec": {"operatingMode": "Running"}},
+            self.mock_k8s_helper.patch_sandbox_claim.assert_called_with(
+                "test-claim", "test-ns", {"spec": {"operatingMode": "Running"}}
             )
+            self.mock_k8s_helper.custom_objects_api.patch_namespaced_custom_object.assert_not_called()
 
     @patch(
         "k8s_agent_sandbox.gke_extensions.snapshots.sandbox_with_snapshot_support.wait_for_pod_ready"
@@ -1267,7 +1256,7 @@ class TestSandboxWithSnapshotSupport(unittest.TestCase):
             mock_list.return_value = ListSnapshotResult(
                 success=True, snapshots=[], error_reason="", error_code=0
             )
-            self.mock_k8s_helper.custom_objects_api.patch_namespaced_custom_object.return_value = {
+            self.mock_k8s_helper.patch_sandbox_claim.return_value = {
                 "status": "patched"
             }
 
@@ -1302,7 +1291,7 @@ class TestSandboxWithSnapshotSupport(unittest.TestCase):
             # Second suspend returns success early
             self.assertEqual(mock_create.call_count, 1)
             self.assertEqual(
-                self.mock_k8s_helper.custom_objects_api.patch_namespaced_custom_object.call_count,
+                self.mock_k8s_helper.patch_sandbox_claim.call_count,
                 1,
             )
             self.sandbox.connector.close.assert_called_once()
@@ -1329,7 +1318,7 @@ class TestSandboxWithSnapshotSupport(unittest.TestCase):
                 error_reason="",
                 error_code=0,
             )
-            self.mock_k8s_helper.custom_objects_api.patch_namespaced_custom_object.return_value = {
+            self.mock_k8s_helper.patch_sandbox_claim.return_value = {
                 "status": "patched"
             }
 
@@ -1360,7 +1349,7 @@ class TestSandboxWithSnapshotSupport(unittest.TestCase):
                 error_reason="",
                 error_code=0,
             )
-            self.mock_k8s_helper.custom_objects_api.patch_namespaced_custom_object.side_effect = ApiException(
+            self.mock_k8s_helper.patch_sandbox_claim.side_effect = ApiException(
                 "Failed"
             )
 
@@ -1376,13 +1365,14 @@ class TestSandboxWithSnapshotSupport(unittest.TestCase):
         with patch.object(
             self.sandbox, "_get_latest_snapshot_uid", return_value="uid-123"
         ):
-            self.mock_k8s_helper.custom_objects_api.patch_namespaced_custom_object.side_effect = ApiException(
-                "Failed"
-            )
+            self.mock_k8s_helper.patch_sandbox_claim.side_effect = [
+                {"status": "patched"},  # the restore annotation
+                ApiException("Failed"),  # the operating mode
+            ]
 
             result = self.sandbox.resume()
             self.assertFalse(result.success)
-            self.assertIn("Failed", result.error_reason)
+            self.assertIn("Failed to patch operatingMode", result.error_reason)
 
     @patch.object(SandboxWithSnapshotSupport, "is_suspended", return_value=True)
     def test_resume_get_snapshot_uid_failure(self, mock_is_suspended):
@@ -1432,7 +1422,7 @@ class TestSandboxWithSnapshotSupport(unittest.TestCase):
                 error_reason="",
                 error_code=0,
             )
-            self.mock_k8s_helper.custom_objects_api.patch_namespaced_custom_object.return_value = {
+            self.mock_k8s_helper.patch_sandbox_claim.return_value = {
                 "status": "patched"
             }
 
@@ -1478,21 +1468,55 @@ class TestSandboxWithSnapshotSupport(unittest.TestCase):
 
         self.assertFalse(result.success)
         self.assertIn("Failed to resolve sandbox name hash", result.error_reason)
-        self.mock_k8s_helper.custom_objects_api.patch_namespaced_custom_object.assert_not_called()
+        self.mock_k8s_helper.patch_sandbox_claim.assert_not_called()
 
-    def test_is_suspended_true(self):
-        self.mock_k8s_helper.custom_objects_api.get_namespaced_custom_object.return_value = {
-            "spec": {"operatingMode": "Suspended"},
-            "status": {},
-        }
-        self.assertTrue(self.sandbox.is_suspended())
+    def test_is_suspended_reads_the_claim(self):
+        """Test is_suspended follows the claim, even while the Sandbox lags behind it."""
+        for mode, sandbox_mode, want in (
+            ("Suspended", "Running", True),
+            ("Running", "Suspended", False),
+        ):
+            with self.subTest(mode=mode):
+                self.mock_k8s_helper.get_sandbox_claim.return_value = {
+                    "spec": {"operatingMode": mode},
+                    "status": {"sandbox": {"name": "test-id"}},
+                }
+                self.mock_k8s_helper.custom_objects_api.get_namespaced_custom_object.return_value = {
+                    "spec": {"operatingMode": sandbox_mode},
+                }
+                self.assertIs(self.sandbox.is_suspended(), want)
+                self.mock_k8s_helper.get_sandbox_claim.assert_called_with(
+                    "test-claim", "test-ns"
+                )
 
-    def test_is_suspended_false(self):
-        self.mock_k8s_helper.custom_objects_api.get_namespaced_custom_object.return_value = {
-            "spec": {"operatingMode": "Running"},
-            "status": {"podIPs": ["10.0.0.1"]},
-        }
+    def test_is_suspended_defaults_to_running(self):
+        self.mock_k8s_helper.get_sandbox_claim.return_value = {"spec": {}}
         self.assertFalse(self.sandbox.is_suspended())
+
+    def test_is_suspended_claim_not_found(self):
+        self.mock_k8s_helper.get_sandbox_claim.return_value = None
+        with self.assertLogs(level="ERROR") as logs:
+            self.assertFalse(self.sandbox.is_suspended())
+        self.assertIn("SandboxClaim 'test-claim' not found", logs.output[0])
+
+    def test_operations_without_claim_name(self):
+        """Test every operation that patches the claim fails before any write without a claim name."""
+        self.sandbox.claim_name = None
+        operations = {
+            "suspend": self.sandbox.suspend,
+            "resume": self.sandbox.resume,
+            "restore": lambda: self.sandbox.restore("snap-uid-123"),
+        }
+        for name, operation in operations.items():
+            with self.subTest(operation=name):
+                result = operation()
+
+                self.assertFalse(result.success)
+                self.assertEqual(result.error_code, ERROR_CODE)
+                self.assertIn("claim_name is not set", result.error_reason)
+        self.mock_k8s_helper.patch_sandbox_claim.assert_not_called()
+        self.mock_k8s_helper.custom_objects_api.create_namespaced_custom_object.assert_not_called()
+        self.mock_k8s_helper.custom_objects_api.patch_namespaced_custom_object.assert_not_called()
 
     def test_get_sandbox_name_hash_success(self):
         """Test get_sandbox_name_hash reads from status.selector and caches it."""
@@ -1695,7 +1719,7 @@ class TestSandboxWithSnapshotSupport(unittest.TestCase):
                 "Failed to clean up restore annotation before resuming: Patch failed",
                 result.error_reason,
             )
-            self.mock_k8s_helper.custom_objects_api.patch_namespaced_custom_object.assert_not_called()
+            self.mock_k8s_helper.patch_sandbox_claim.assert_called_once()
 
     @patch(
         "k8s_agent_sandbox.gke_extensions.snapshots.sandbox_with_snapshot_support.wait_for_sandbox_propagation",
@@ -1715,7 +1739,7 @@ class TestSandboxWithSnapshotSupport(unittest.TestCase):
                 "Internal Error: Timed out waiting for restore annotation cleanup",
                 result.error_reason,
             )
-            self.mock_k8s_helper.custom_objects_api.patch_namespaced_custom_object.assert_not_called()
+            self.mock_k8s_helper.patch_sandbox_claim.assert_called_once()
 
     def test_restore_fails_when_snapshot_does_not_exist(self):
         """Test restore returns failure cleanly when snapshot does not exist."""

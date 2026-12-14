@@ -35,7 +35,7 @@ Guidance for AI coding agents working in this repository. Human contributors sho
 | [examples/](examples/) | Runnable sample manifests and demo apps. |
 | [test/e2e/](test/e2e/), [test/benchmarks/](test/benchmarks/) | End-to-end and benchmark suites (Go-driven; some scenarios shell out via the Python SDK). |
 | [dev/tools/](dev/tools/) | Repo tooling (lint, generate, deploy-kind, release scripts). Most `make` targets shell out here. |
-| [dev/ci/](dev/ci/) | Prow presubmit/periodic scripts. |
+| [dev/ci/](dev/ci/) | Presubmit/periodic scripts that Prow runs for `kubernetes-sigs/agent-sandbox`. No workflow here runs them. |
 | [docs/](docs/) | Development, testing, configuration docs, generated reference docs, and KEPs ([docs/keps/](docs/keps/)). |
 | [site/](site/) | Hugo + Docsy source for https://agent-sandbox.sigs.k8s.io. Many pages are thin wrappers that `include-file` from the repo via mounts in [site/hugo.yaml](site/hugo.yaml) — see "Docs site mounts" below. Native page sources (lifecycle, snapshots, use-cases, runtime-templates, getting started, etc.) live only here. |
 
@@ -165,11 +165,11 @@ The TypeScript SDK lives at [clients/typescript/agentic-sandbox-client/](clients
 ## Pull requests and CI
 
 - This is a Kubernetes SIG project: contributors must have a signed [CNCF CLA](https://git.k8s.io/community/CLA.md). PRs without one are not reviewed.
-- CI runs through Prow (configured in [kubernetes/test-infra](https://github.com/kubernetes/test-infra)). The `k8s-ci-robot` merges PRs once they have `lgtm` + `approve` and presubmits pass. Default merge mode is squash; use `/label tide/merge-method-rebase` only when distinct commits matter.
+- CI runs through GitHub Actions. [gate.yml](.github/workflows/gate.yml) runs `make lint-go`, `make lint-api`, `make test-unit`, and `make build` on every PR. A maintainer merges a PR once it is approved and CI passes.
 - CodeRabbit provides automated first-pass reviews on open PRs. **Never click "Commit suggestion" in the GitHub UI** — that adds the AI bot as a co-author, and AI bots cannot sign the Kubernetes CLA, so the CLA check will fail and block the PR. Instead: read the suggestion, apply the change manually in your local checkout, and push it as a normal commit authored by you.
 - Inactive PRs go stale after 15 days and close after 15 more. Reopen freely if you return to the work.
 - Keep PR titles short and conventional; the body should explain motivation and link any issue or KEP.
-- Commit messages must stand alone (and follow the "Writing" section above): a reader with only `git log` should understand what changed and why. Lead with the motivation — the problem or gap that prompted the change — rather than restating the diff, which the reader can see for themselves. Use the terminology already established in the code and docs; do not invent new names for existing concepts. Be clear and concise. Since the default merge mode is squash, the PR title and body usually become the commit message — write them to the same standard.
+- Commit messages must stand alone (and follow the "Writing" section above): a reader with only `git log` should understand what changed and why. Lead with the motivation — the problem or gap that prompted the change — rather than restating the diff, which the reader can see for themselves. Use the terminology already established in the code and docs; do not invent new names for existing concepts. Be clear and concise. A squash merge turns the PR title and body into the commit message — write them to the same standard.
 
 ## Things to avoid
 

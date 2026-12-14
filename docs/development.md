@@ -174,27 +174,22 @@ These skills cover:
 
 If you are using an AI assistant to contribute, please reference these skills to ensure your contributions align with project standards.
 
-## CI/CD with Prow
+## CI/CD
 
-The project uses [Prow](https://prow.k8s.io) for CI/CD. 
+GitHub Actions runs the CI of this repository. The [GitHub Workflows](../.github/workflows) are:
 
-The configuration for these jobs is managed in the [kubernetes/test-infra](https://github.com/kubernetes/test-infra) repository, see [`config/jobs/kubernetes-sigs/agent-sandbox`](https://github.com/kubernetes/test-infra/tree/master/config/jobs/kubernetes-sigs/agent-sandbox).
+*   [`gate.yml`](../.github/workflows/gate.yml) runs `make lint-go`, `make lint-api`, `make test-unit` and `make build` on every pull request and on every push to the `main` branch.
+*   [`ci.yml`](../.github/workflows/ci.yml) lints the workflows on every pull request that changes one.
+*   [`check.yml`](../.github/workflows/check.yml) checks that the tables of contents are up to date.
+*   [`release-images.yml`](../.github/workflows/release-images.yml) publishes the images of a release, see [Release Process](#release-process).
 
-The CI scripts are located in the [`dev/ci/`](../dev/ci/) directory.
+The scripts in the [`dev/ci/`](../dev/ci/) directory are jobs that [Prow](https://prow.k8s.io) runs for the `kubernetes-sigs/agent-sandbox` repository. No workflow of this repository runs them, so run the ones that cover your change yourself. They include the e2e tests and the check that generated files are up to date.
 
 Running `dev/ci/presubmits/test-autogen-up-to-date` locally requires a clean working tree: commit or stash (`git stash -u`) your changes first.
 
-Note that presubmits are triggered on every push to the `main` branch, and postsubmits are triggered on every merge to the `main` branch.
-
 ### Pull Requests
 
-[@k8s-ci-robot](https://github.com/k8s-ci-robot) will automatically merge PRs that have both `lgtm` and `approve` labels, and have passed all the Prow presubmits, see the [code review process](https://github.com/kubernetes/community/blob/master/contributors/guide/owners.md#the-code-review-process). 
-
-You can add commands in PRs/issues to trigger certain actions, see [Prow command help](https://prow.k8s.io/command-help?repo=kubernetes-sigs%2Fagent-sandbox) for more information.
-
-This repo uses squash merge by default. If you need to retain separate commits in a PR when it merges, use the `/label tide/merge-method-rebase` command to change the merge method.
-
-The [`gate.yml`](../.github/workflows/gate.yml) GitHub workflow runs `make lint-go`, `make lint-api`, `make test-unit` and `make build` on every pull request and on every push to the `main` branch.
+A maintainer merges a pull request on GitHub after its review and its workflows pass. No bot merges pull requests or reacts to commands in comments such as `/label`.
 
 ### Release Process
 

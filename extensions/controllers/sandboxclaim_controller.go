@@ -201,6 +201,7 @@ var suppressErrors = []error{
 	ErrVolumeClaimTemplatesDisallowed,
 	ErrVolumeClaimTemplatesOverrideForbidden,
 	ErrVolumeClaimTemplatesInvalid,
+	ErrNetworkPolicyInvalid,
 }
 
 // observedTimeEntry stores the first observed timestamp and the UID of the SandboxClaim.
@@ -285,7 +286,7 @@ type SandboxClaimReconciler struct {
 //+kubebuilder:rbac:groups=core,resources=pods,verbs=get;list;watch;update;patch
 //+kubebuilder:rbac:groups=core,resources=events,verbs=create;patch;update
 //+kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch;update
-//+kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;delete
+//+kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;delete
 //+kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;list;watch;create;update;patch;delete
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
@@ -583,7 +584,13 @@ func (r *SandboxClaimReconciler) reconcileActive(ctx context.Context, claim *ext
 
 	// Upfront validation of additional metadata to skip unnecessary processing
 	if err := r.validateAdditionalPodMetadata(&claim.Spec.AdditionalPodMetadata); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrInvalidMetadata, err)
+		metadataErr := fmt.Errorf("%w: %w", ErrInvalidMetadata, err)
+		// Neither a suspend nor the egress rules of a bound Sandbox depend on the metadata.
+		sandbox, sandboxErr := r.getBoundSandbox(ctx, claim)
+		if sandboxErr == nil && sandbox != nil {
+			sandboxErr = r.suspendAndReconcileNetworkPolicy(ctx, claim, sandbox)
+		}
+		return sandbox, combineReconcileErrors(metadataErr, sandboxErr)
 	}
 
 	// Fast path: try to find existing or adopt from warm pool before template lookup.
@@ -594,8 +601,17 @@ func (r *SandboxClaimReconciler) reconcileActive(ctx context.Context, claim *ext
 	}
 	if sandbox != nil {
 		logger.V(4).Info("Fast path: sandbox found or adopted, propagating metadata", "claim", claim.Name)
+		// The claim's NetworkPolicy must be in place before a resume creates a Pod.
+		if err := r.suspendAndReconcileNetworkPolicy(ctx, claim, sandbox); err != nil {
+			return sandbox, err
+		}
+		resuming := isSuspended(sandbox.Spec.OperatingMode) && !isSuspended(claim.Spec.OperatingMode)
+
 		template, templateErr := r.getTemplate(ctx, claim)
 		if templateErr != nil {
+			if resuming {
+				return sandbox, fmt.Errorf("failed to get template for resume: %w", templateErr)
+			}
 			// Without the template, the controller can't tell template keys from claim keys,
 			// so it can't check the No-Overrides rule or remove a key the claim dropped.
 			if !podMetadataApplied(&claim.Spec.AdditionalPodMetadata, &sandbox.Spec.PodTemplate.ObjectMeta) {
@@ -652,11 +668,16 @@ func (r *SandboxClaimReconciler) reconcileActive(ctx context.Context, claim *ext
 				}
 			}
 
-			if needsUpdate {
-				logger.V(1).Info("Updating sandbox metadata to match claim", "claim", claim.Name, "sandbox", sandbox.Name)
+			if needsUpdate || resuming {
+				logger.V(1).Info("Updating sandbox to match claim", "claim", claim.Name, "sandbox", sandbox.Name, "resuming", resuming)
 				sandbox.Spec.PodTemplate.ObjectMeta = mergedMeta
+				if resuming {
+					if err := r.prepareResume(ctx, claim, template, sandbox); err != nil {
+						return sandbox, err
+					}
+				}
 				if updateErr := r.Patch(ctx, sandbox, patch); updateErr != nil {
-					return sandbox, fmt.Errorf("failed to patch sandbox metadata for claim %q: %w", claim.Name, updateErr)
+					return sandbox, fmt.Errorf("failed to patch sandbox for claim %q: %w", claim.Name, updateErr)
 				}
 			}
 		}
@@ -693,7 +714,94 @@ func (r *SandboxClaimReconciler) reconcileActive(ctx context.Context, claim *ext
 		return nil, templateErr
 	}
 
-	return r.createSandbox(ctx, claim, template)
+	policyErr := r.reconcileNetworkPolicy(ctx, claim, claim.Name)
+	if policyErr != nil && !isSuspended(claim.Spec.OperatingMode) {
+		return nil, policyErr
+	}
+	// A suspended Sandbox has no Pod, so a failed policy write does not block its creation.
+	sandbox, err = r.createSandbox(ctx, claim, template)
+	return sandbox, combineReconcileErrors(policyErr, err)
+}
+
+// suspendAndReconcileNetworkPolicy suspends the Sandbox if the claim asks for it, and reconciles the claim's
+// NetworkPolicy. Neither write waits for the success of the other.
+func (r *SandboxClaimReconciler) suspendAndReconcileNetworkPolicy(ctx context.Context, claim *extensionsv1beta1.SandboxClaim, sandbox *v1beta1.Sandbox) error {
+	var suspendErr error
+	if isSuspended(claim.Spec.OperatingMode) && !isSuspended(sandbox.Spec.OperatingMode) {
+		log.FromContext(ctx).Info("Suspending sandbox", "claim", claim.Name, "sandbox", sandbox.Name)
+		patch := client.MergeFrom(sandbox.DeepCopy())
+		sandbox.Spec.OperatingMode = v1beta1.SandboxOperatingModeSuspended
+		if err := r.Patch(ctx, sandbox, patch); err != nil {
+			suspendErr = fmt.Errorf("failed to suspend sandbox %q: %w", sandbox.Name, err)
+		}
+	}
+	return combineReconcileErrors(r.reconcileNetworkPolicy(ctx, claim, sandbox.Name), suspendErr)
+}
+
+// prepareResume sets the Sandbox to Running with the Pod template that a new Sandbox of the claim would get.
+func (r *SandboxClaimReconciler) prepareResume(ctx context.Context, claim *extensionsv1beta1.SandboxClaim, template *extensionsv1beta1.SandboxTemplate, sandbox *v1beta1.Sandbox) error {
+	podTemplate := template.Spec.PodTemplate.DeepCopy()
+	if err := r.applyClaimToPodTemplate(ctx, claim, template, podTemplate); err != nil {
+		return err
+	}
+	sandbox.Spec.PodTemplate = *podTemplate
+	sandbox.Spec.OperatingMode = v1beta1.SandboxOperatingModeRunning
+	if sandbox.Annotations == nil {
+		sandbox.Annotations = make(map[string]string)
+	}
+	sandbox.Annotations[v1beta1.SandboxTemplateRefAnnotation] = template.Name
+	return nil
+}
+
+func isSuspended(mode v1beta1.SandboxOperatingMode) bool {
+	return mode == v1beta1.SandboxOperatingModeSuspended
+}
+
+// combineReconcileErrors returns one error for two failures of the same pass. Only one of them stays in the error
+// chain, and the other is added as text. shouldSuppressError finds a suppressed error anywhere in a chain, so a
+// chain with both would also stop the retry that the other failure needs.
+func combineReconcileErrors(first, second error) error {
+	if first == nil {
+		return second
+	}
+	if second == nil {
+		return first
+	}
+	if shouldSuppressError(first) && !shouldSuppressError(second) {
+		first, second = second, first
+	}
+	return fmt.Errorf("%w; %s", first, second.Error())
+}
+
+// boundSandboxName returns the name of the Sandbox that the claim is bound to, or that a cold create would give it.
+func boundSandboxName(claim *extensionsv1beta1.SandboxClaim) string {
+	// Adoption persists the assignment before writing claim status.
+	if name := claim.Status.SandboxStatus.Name; name != "" {
+		return name
+	}
+	if name := claim.Annotations[extensionsv1beta1.AssignedSandboxNameAnnotation]; name != "" {
+		return name
+	}
+	if name := claim.Labels[extensionsv1beta1.DeprecatedAssignedSandboxNameLabel]; name != "" {
+		return name
+	}
+	return claim.Name
+}
+
+// getBoundSandbox returns the Sandbox that the claim controls, or nil if there is none. It never adopts one.
+func (r *SandboxClaimReconciler) getBoundSandbox(ctx context.Context, claim *extensionsv1beta1.SandboxClaim) (*v1beta1.Sandbox, error) {
+	name := boundSandboxName(claim)
+	sandbox := &v1beta1.Sandbox{}
+	if err := r.Get(ctx, client.ObjectKey{Namespace: claim.Namespace, Name: name}, sandbox); err != nil {
+		if k8errors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("failed to get sandbox %q: %w", name, err)
+	}
+	if !metav1.IsControlledBy(sandbox, claim) {
+		return nil, nil
+	}
+	return sandbox, nil
 }
 
 // reconcileExpired ensures the Sandbox is deleted for Retained claims.
@@ -701,18 +809,7 @@ func (r *SandboxClaimReconciler) reconcileExpired(ctx context.Context, claim *ex
 	logger := log.FromContext(ctx)
 	logger.V(4).Info("Reconciling Expired claim", "claim", claim.Name)
 
-	// Adoption persists the assignment before writing claim status.
-	sandboxName := claim.Status.SandboxStatus.Name
-	if sandboxName == "" {
-		sandboxName = claim.Annotations[extensionsv1beta1.AssignedSandboxNameAnnotation]
-	}
-	if sandboxName == "" {
-		sandboxName = claim.Labels[extensionsv1beta1.DeprecatedAssignedSandboxNameLabel]
-	}
-	if sandboxName == "" {
-		sandboxName = claim.Name
-	}
-
+	sandboxName := boundSandboxName(claim)
 	sandbox := &v1beta1.Sandbox{}
 	if err := r.Get(ctx, client.ObjectKey{Namespace: claim.Namespace, Name: sandboxName}, sandbox); err != nil {
 		if k8errors.IsNotFound(err) {
@@ -1045,6 +1142,15 @@ func (r *SandboxClaimReconciler) computeReadyCondition(claim *extensionsv1beta1.
 				ObservedGeneration: claim.Generation,
 			}
 		}
+		if errors.Is(err, ErrNetworkPolicyInvalid) {
+			return metav1.Condition{
+				Type:               string(v1beta1.SandboxConditionReady),
+				Status:             metav1.ConditionFalse,
+				Reason:             "NetworkPolicyError",
+				Message:            err.Error(),
+				ObservedGeneration: claim.Generation,
+			}
+		}
 		return metav1.Condition{
 			Type:               string(v1beta1.SandboxConditionReady),
 			Status:             metav1.ConditionFalse,
@@ -1112,6 +1218,7 @@ func (r *SandboxClaimReconciler) computeAndSetStatus(claim *extensionsv1beta1.Sa
 	readyCondition := r.computeReadyCondition(claim, sandbox, err, isClaimExpired)
 	meta.SetStatusCondition(&claim.Status.Conditions, readyCondition)
 	r.syncFinishedCondition(claim, sandbox, isClaimExpired)
+	syncSuspendedCondition(claim, sandbox)
 
 	if sandbox != nil {
 		claim.Status.SandboxStatus.Name = sandbox.Name
@@ -1144,6 +1251,32 @@ func (r *SandboxClaimReconciler) syncFinishedCondition(claim *extensionsv1beta1.
 
 	if !isClaimExpired {
 		meta.RemoveStatusCondition(&claim.Status.Conditions, string(v1beta1.SandboxConditionFinished))
+	}
+}
+
+// syncSuspendedCondition mirrors the Sandbox's Suspended condition to the claim.
+func syncSuspendedCondition(claim *extensionsv1beta1.SandboxClaim, sandbox *v1beta1.Sandbox) {
+	conditionType := string(v1beta1.SandboxConditionSuspended)
+	var observed *metav1.Condition
+	if sandbox != nil {
+		observed = meta.FindStatusCondition(sandbox.Status.Conditions, conditionType)
+	}
+	if observed != nil {
+		// The Sandbox's generation would make the condition look stale after a claim-only spec change.
+		condition := *observed
+		condition.ObservedGeneration = claim.Generation
+		meta.SetStatusCondition(&claim.Status.Conditions, condition)
+		return
+	}
+	// Nothing confirms the state that an earlier pass mirrored.
+	if meta.FindStatusCondition(claim.Status.Conditions, conditionType) != nil {
+		meta.SetStatusCondition(&claim.Status.Conditions, metav1.Condition{
+			Type:               conditionType,
+			Status:             metav1.ConditionUnknown,
+			Reason:             "SandboxStateUnknown",
+			Message:            "No Sandbox reports whether it is suspended",
+			ObservedGeneration: claim.Generation,
+		})
 	}
 }
 
@@ -1953,6 +2086,90 @@ func (r *SandboxClaimReconciler) injectEnvs(logger logr.Logger, container *corev
 	return nil
 }
 
+// applyClaimToPodTemplate turns a copy of the template's Pod template into the one that the claim's Sandbox runs.
+func (r *SandboxClaimReconciler) applyClaimToPodTemplate(ctx context.Context, claim *extensionsv1beta1.SandboxClaim, template *extensionsv1beta1.SandboxTemplate, podTemplate *v1beta1.PodTemplate) error {
+	logger := log.FromContext(ctx)
+
+	podTemplate.ObjectMeta.Labels = ensureClaimIdentityLabels(podTemplate.ObjectMeta.Labels, claim)
+	podTemplate.ObjectMeta.Labels[sandboxTemplateRefHash] = SandboxTemplateRefHash(template.Name)
+
+	if err := r.mergePodMetadata(&podTemplate.ObjectMeta, &claim.Spec.AdditionalPodMetadata); err != nil {
+		return err
+	}
+
+	// Inject environment variables from the SandboxClaim
+	if len(claim.Spec.Env) > 0 {
+		if template.Spec.EnvVarsInjectionPolicy != extensionsv1beta1.EnvVarsInjectionPolicyAllowed && template.Spec.EnvVarsInjectionPolicy != extensionsv1beta1.EnvVarsInjectionPolicyOverrides {
+			err := fmt.Errorf("%w: environment variable injection is not allowed by the template policy", ErrEnvVarsInjectionRejected)
+			logger.Error(err, "Environment variable injection rejected", "claimName", claim.Name)
+			return err
+		}
+
+		// Group envs by container name for efficient lookup.
+		envsByContainer := make(map[string][]extensionsv1beta1.EnvVar)
+		defaultEnvs := []extensionsv1beta1.EnvVar{}
+		for _, env := range claim.Spec.Env {
+			if env.ContainerName == "" {
+				defaultEnvs = append(defaultEnvs, env)
+			} else {
+				envsByContainer[env.ContainerName] = append(envsByContainer[env.ContainerName], env)
+			}
+		}
+
+		// Validate that all targeted containers exist.
+		allContainerNames := make(map[string]struct{})
+		for _, c := range podTemplate.Spec.InitContainers {
+			allContainerNames[c.Name] = struct{}{}
+		}
+		for _, c := range podTemplate.Spec.Containers {
+			allContainerNames[c.Name] = struct{}{}
+		}
+		for containerName := range envsByContainer {
+			if _, ok := allContainerNames[containerName]; !ok {
+				err := fmt.Errorf("target container %q not found in template", containerName)
+				// To provide a more helpful error, we find which env var caused it.
+				for _, e := range envsByContainer[containerName] {
+					err = fmt.Errorf("target container %q not found in template for environment variable %q", containerName, e.Name)
+					break
+				}
+				logger.Error(err, "Environment variable injection rejected: container not found", "claimName", claim.Name)
+				return err
+			}
+		}
+
+		// Inject into init containers
+		for i := range podTemplate.Spec.InitContainers {
+			container := &podTemplate.Spec.InitContainers[i]
+			if envs, ok := envsByContainer[container.Name]; ok {
+				if err := r.injectEnvs(logger, container, envs, template.Spec.EnvVarsInjectionPolicy, claim.Name); err != nil {
+					return err
+				}
+			}
+		}
+
+		// Inject into regular containers
+		for i := range podTemplate.Spec.Containers {
+			container := &podTemplate.Spec.Containers[i]
+			var envsToInject []extensionsv1beta1.EnvVar
+			if envs, ok := envsByContainer[container.Name]; ok {
+				envsToInject = append(envsToInject, envs...)
+			}
+			if i == 0 { // Default envs go to the first main container
+				envsToInject = append(envsToInject, defaultEnvs...)
+			}
+			if len(envsToInject) > 0 {
+				if err := r.injectEnvs(logger, container, envsToInject, template.Spec.EnvVarsInjectionPolicy, claim.Name); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	// Apply secure defaults to the sandbox pod spec
+	ApplySandboxSecureDefaults(template, &podTemplate.Spec)
+	return nil
+}
+
 func (r *SandboxClaimReconciler) createSandbox(ctx context.Context, claim *extensionsv1beta1.SandboxClaim, template *extensionsv1beta1.SandboxTemplate) (*v1beta1.Sandbox, error) {
 	logger := log.FromContext(ctx)
 
@@ -1980,6 +2197,7 @@ func (r *SandboxClaimReconciler) createSandbox(ctx context.Context, claim *exten
 	// Track the sandbox template ref to be used by metrics collector
 	sandbox.Annotations[v1beta1.SandboxTemplateRefAnnotation] = template.Name
 
+	sandbox.Spec.OperatingMode = claim.Spec.OperatingMode
 	sandbox.Spec.SandboxBlueprint = *template.Spec.SandboxBlueprint.DeepCopy()
 	// Merge volumeClaimTemplates from template and claim according to the template policy
 	if len(claim.Spec.VolumeClaimTemplates) > 0 {
@@ -2012,83 +2230,10 @@ func (r *SandboxClaimReconciler) createSandbox(ctx context.Context, claim *exten
 	sandbox.Labels = ensureClaimIdentityLabels(sandbox.Labels, claim)
 	sandbox.Labels[v1beta1.SandboxLaunchTypeLabel] = v1beta1.SandboxLaunchTypeCold
 	sandbox.Labels[sandboxTemplateRefHash] = templateHash
-	sandbox.Spec.PodTemplate.ObjectMeta.Labels = ensureClaimIdentityLabels(sandbox.Spec.PodTemplate.ObjectMeta.Labels, claim)
-	sandbox.Spec.PodTemplate.ObjectMeta.Labels[sandboxTemplateRefHash] = templateHash
 
-	if err := r.mergePodMetadata(&sandbox.Spec.PodTemplate.ObjectMeta, &claim.Spec.AdditionalPodMetadata); err != nil {
+	if err := r.applyClaimToPodTemplate(ctx, claim, template, &sandbox.Spec.PodTemplate); err != nil {
 		return nil, err
 	}
-
-	// Inject environment variables from the SandboxClaim
-	if len(claim.Spec.Env) > 0 {
-		if template.Spec.EnvVarsInjectionPolicy != extensionsv1beta1.EnvVarsInjectionPolicyAllowed && template.Spec.EnvVarsInjectionPolicy != extensionsv1beta1.EnvVarsInjectionPolicyOverrides {
-			err := fmt.Errorf("%w: environment variable injection is not allowed by the template policy", ErrEnvVarsInjectionRejected)
-			logger.Error(err, "Environment variable injection rejected", "claimName", claim.Name)
-			return nil, err
-		}
-
-		// Group envs by container name for efficient lookup.
-		envsByContainer := make(map[string][]extensionsv1beta1.EnvVar)
-		defaultEnvs := []extensionsv1beta1.EnvVar{}
-		for _, env := range claim.Spec.Env {
-			if env.ContainerName == "" {
-				defaultEnvs = append(defaultEnvs, env)
-			} else {
-				envsByContainer[env.ContainerName] = append(envsByContainer[env.ContainerName], env)
-			}
-		}
-
-		// Validate that all targeted containers exist.
-		allContainerNames := make(map[string]struct{})
-		for _, c := range sandbox.Spec.PodTemplate.Spec.InitContainers {
-			allContainerNames[c.Name] = struct{}{}
-		}
-		for _, c := range sandbox.Spec.PodTemplate.Spec.Containers {
-			allContainerNames[c.Name] = struct{}{}
-		}
-		for containerName := range envsByContainer {
-			if _, ok := allContainerNames[containerName]; !ok {
-				err := fmt.Errorf("target container %q not found in template", containerName)
-				// To provide a more helpful error, we find which env var caused it.
-				for _, e := range envsByContainer[containerName] {
-					err = fmt.Errorf("target container %q not found in template for environment variable %q", containerName, e.Name)
-					break
-				}
-				logger.Error(err, "Environment variable injection rejected: container not found", "claimName", claim.Name)
-				return nil, err
-			}
-		}
-
-		// Inject into init containers
-		for i := range sandbox.Spec.PodTemplate.Spec.InitContainers {
-			container := &sandbox.Spec.PodTemplate.Spec.InitContainers[i]
-			if envs, ok := envsByContainer[container.Name]; ok {
-				if err := r.injectEnvs(logger, container, envs, template.Spec.EnvVarsInjectionPolicy, claim.Name); err != nil {
-					return nil, err
-				}
-			}
-		}
-
-		// Inject into regular containers
-		for i := range sandbox.Spec.PodTemplate.Spec.Containers {
-			container := &sandbox.Spec.PodTemplate.Spec.Containers[i]
-			var envsToInject []extensionsv1beta1.EnvVar
-			if envs, ok := envsByContainer[container.Name]; ok {
-				envsToInject = append(envsToInject, envs...)
-			}
-			if i == 0 { // Default envs go to the first main container
-				envsToInject = append(envsToInject, defaultEnvs...)
-			}
-			if len(envsToInject) > 0 {
-				if err := r.injectEnvs(logger, container, envsToInject, template.Spec.EnvVarsInjectionPolicy, claim.Name); err != nil {
-					return nil, err
-				}
-			}
-		}
-	}
-
-	// Apply secure defaults to the sandbox pod spec
-	ApplySandboxSecureDefaults(template, &sandbox.Spec.PodTemplate.Spec)
 
 	if err := controllerutil.SetControllerReference(claim, sandbox, r.Scheme); err != nil {
 		err = fmt.Errorf("failed to set controller reference for sandbox: %w", err)
@@ -2671,13 +2816,13 @@ func sandboxTemplateCreatePredicate() predicate.Funcs {
 }
 
 // sandboxStatusRelevantChange reports whether a Sandbox update changed a field
-// the SandboxClaim reconciler actually consumes: the Ready condition, the
-// Finished condition, PodIPs and ServiceFQDN (mirrored into
+// the SandboxClaim reconciler actually consumes: the Ready, Finished and
+// Suspended conditions, PodIPs and ServiceFQDN (mirrored into
 // claim.Status.SandboxStatus), or the DeletionTimestamp (the claim must react
 // when its adopted Sandbox starts terminating). Of the condition slice, only
-// the Ready and Finished condition types are compared — each looked up by
+// those three condition types are compared — each looked up by
 // type, not the slice as a whole — so churn on condition types the claim does
-// not read (e.g. Suspended) does not trigger a needless claim reconcile.
+// not read (e.g. PodScheduled) does not trigger a needless claim reconcile.
 //
 // Each condition is compared in full (Status, Reason, Message, ...), NOT just
 // its Status. This matters for expiry: expiry has no condition type of its own —
@@ -2710,6 +2855,7 @@ func sandboxStatusRelevantChange(oldSb, newSb *v1beta1.Sandbox) bool {
 	for _, condType := range []string{
 		string(v1beta1.SandboxConditionReady),
 		string(v1beta1.SandboxConditionFinished),
+		string(v1beta1.SandboxConditionSuspended),
 	} {
 		if !equality.Semantic.DeepEqual(
 			meta.FindStatusCondition(oldSb.Status.Conditions, condType),
@@ -2752,6 +2898,7 @@ func (r *SandboxClaimReconciler) SetupWithManager(mgr ctrl.Manager, concurrentWo
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&extensionsv1beta1.SandboxClaim{}, builder.WithPredicates(r.getTimingPredicate())).
 		Owns(&v1beta1.Sandbox{}, builder.WithPredicates(sandboxOwnsPredicate)).
+		Owns(&networkingv1.NetworkPolicy{}).
 		Watches(&v1beta1.Sandbox{}, &sandboxEventHandler{sandboxQueue: r.WarmSandboxQueue}).
 		Watches(&extensionsv1beta1.SandboxWarmPool{}, &warmPoolEventHandler{sandboxQueue: r.WarmSandboxQueue}).
 		Watches(

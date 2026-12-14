@@ -7362,7 +7362,7 @@ func TestSandboxStatusRelevantChange(t *testing.T) {
 			expected: true,
 		},
 		{
-			name: "Irrelevant condition changed",
+			name: "Suspended condition changed",
 			oldSb: &sandboxv1beta1.Sandbox{
 				Status: sandboxv1beta1.SandboxStatus{
 					Conditions: []metav1.Condition{
@@ -7374,6 +7374,24 @@ func TestSandboxStatusRelevantChange(t *testing.T) {
 				Status: sandboxv1beta1.SandboxStatus{
 					Conditions: []metav1.Condition{
 						{Type: string(sandboxv1beta1.SandboxConditionSuspended), Status: metav1.ConditionTrue},
+					},
+				},
+			},
+			expected: true,
+		},
+		{
+			name: "Irrelevant condition changed",
+			oldSb: &sandboxv1beta1.Sandbox{
+				Status: sandboxv1beta1.SandboxStatus{
+					Conditions: []metav1.Condition{
+						{Type: string(sandboxv1beta1.SandboxConditionPodScheduled), Status: metav1.ConditionFalse},
+					},
+				},
+			},
+			newSb: &sandboxv1beta1.Sandbox{
+				Status: sandboxv1beta1.SandboxStatus{
+					Conditions: []metav1.Condition{
+						{Type: string(sandboxv1beta1.SandboxConditionPodScheduled), Status: metav1.ConditionTrue},
 					},
 				},
 			},
@@ -9617,4 +9635,620 @@ func TestCreateSandboxAlreadyExistsAuthoritativeReadFailure(t *testing.T) {
 	result, reconcileErr := reconciler.Reconcile(context.Background(), req)
 	require.NoError(t, reconcileErr, "sentinel should be converted to nil error")
 	require.Equal(t, cacheLagRequeueDelay, result.RequeueAfter, "expected bounded requeue delay when the authoritative read fails")
+}
+
+// operatingModeFixture holds a claim, its pool and template, and the Sandbox that the claim is bound to, if any.
+type operatingModeFixture struct {
+	claim    *extensionsv1beta1.SandboxClaim
+	template *extensionsv1beta1.SandboxTemplate
+	sandbox  *sandboxv1beta1.Sandbox
+	policies []client.Object
+}
+
+// newOperatingModeFixture builds a claim that never adopts a warm Sandbox. An empty sandboxMode means no Sandbox.
+func newOperatingModeFixture(claimMode, sandboxMode sandboxv1beta1.SandboxOperatingMode, policy *extensionsv1beta1.SandboxClaimNetworkPolicy) *operatingModeFixture {
+	claim := newNetworkPolicyClaim(policy)
+	claim.Spec.OperatingMode = claimMode
+	claim.Spec.Env = []extensionsv1beta1.EnvVar{{Name: "FROM_CLAIM", Value: "yes"}}
+	f := &operatingModeFixture{
+		claim: claim,
+		template: &extensionsv1beta1.SandboxTemplate{
+			ObjectMeta: metav1.ObjectMeta{Name: "current-template", Namespace: "default"},
+			Spec: extensionsv1beta1.SandboxTemplateSpec{
+				EnvVarsInjectionPolicy: extensionsv1beta1.EnvVarsInjectionPolicyAllowed,
+				SandboxBlueprint: sandboxv1beta1.SandboxBlueprint{PodTemplate: sandboxv1beta1.PodTemplate{
+					ObjectMeta: sandboxv1beta1.PodMetadata{Labels: map[string]string{"example.com/size": "large"}},
+					Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: "current-image"}}},
+				}},
+			},
+		},
+	}
+	if sandboxMode == "" {
+		return f
+	}
+	claim.Status.SandboxStatus.Name = networkPolicySandbox
+	ready := metav1.Condition{Type: string(sandboxv1beta1.SandboxConditionReady), Status: metav1.ConditionTrue, Reason: sandboxv1beta1.SandboxReasonDependenciesReady, ObservedGeneration: 2}
+	suspended := metav1.Condition{Type: string(sandboxv1beta1.SandboxConditionSuspended), Status: metav1.ConditionFalse, Reason: sandboxv1beta1.SandboxReasonNotSuspended, ObservedGeneration: 2}
+	if sandboxMode == sandboxv1beta1.SandboxOperatingModeSuspended {
+		ready.Status, ready.Reason = metav1.ConditionFalse, sandboxv1beta1.SandboxReasonSuspended
+		suspended.Status, suspended.Reason = metav1.ConditionTrue, sandboxv1beta1.SandboxReasonSuspendedPodTerminated
+	}
+	f.sandbox = &sandboxv1beta1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: networkPolicySandbox, Namespace: "default",
+			Labels:      map[string]string{sandboxv1beta1.SandboxLaunchTypeLabel: sandboxv1beta1.SandboxLaunchTypeCold},
+			Annotations: map[string]string{sandboxv1beta1.SandboxTemplateRefAnnotation: "former-template"},
+			OwnerReferences: []metav1.OwnerReference{
+				*metav1.NewControllerRef(claim, extensionsv1beta1.GroupVersion.WithKind(extensionsv1beta1.SandboxClaimKind)),
+			},
+		},
+		Spec: sandboxv1beta1.SandboxSpec{
+			OperatingMode: sandboxMode,
+			SandboxBlueprint: sandboxv1beta1.SandboxBlueprint{
+				PodTemplate: sandboxv1beta1.PodTemplate{
+					ObjectMeta: sandboxv1beta1.PodMetadata{Labels: map[string]string{"example.com/former": "yes"}},
+					Spec: corev1.PodSpec{
+						NodeSelector: map[string]string{"former": "yes"},
+						Containers:   []corev1.Container{{Name: "main", Image: "former-image"}, {Name: "former-sidecar", Image: "former-image"}},
+					},
+				},
+				VolumeClaimTemplates: []sandboxv1beta1.PersistentVolumeClaimTemplate{{
+					EmbeddedObjectMetadata: sandboxv1beta1.EmbeddedObjectMetadata{Name: "data"},
+				}},
+			},
+		},
+		Status: sandboxv1beta1.SandboxStatus{Conditions: []metav1.Condition{ready, suspended}},
+	}
+	return f
+}
+
+func (f *operatingModeFixture) build(t *testing.T) client.WithWatch {
+	objects := append([]client.Object{f.claim, f.template, &extensionsv1beta1.SandboxWarmPool{
+		ObjectMeta: metav1.ObjectMeta{Name: "pool", Namespace: "default"},
+		Spec:       extensionsv1beta1.SandboxWarmPoolSpec{TemplateRef: extensionsv1beta1.SandboxTemplateRef{Name: f.template.Name}},
+	}}, f.policies...)
+	if f.sandbox != nil {
+		objects = append(objects, f.sandbox)
+	}
+	return fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(objects...).WithStatusSubresource(f.claim).Build()
+}
+
+func reconcileTestClaim(ctx context.Context, t *testing.T, c client.Client) error {
+	t.Helper()
+	reconciler := &SandboxClaimReconciler{
+		Client:           c,
+		Scheme:           newScheme(t),
+		Recorder:         events.NewFakeRecorder(10),
+		Tracer:           asmetrics.NewNoOp(),
+		WarmSandboxQueue: queue.NewSimpleSandboxQueue(),
+	}
+	_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: "claim", Namespace: "default"}})
+	return err
+}
+
+// getTestSandboxes returns the operating mode of every Sandbox by name.
+func getTestSandboxes(t *testing.T, c client.Client) map[string]sandboxv1beta1.SandboxOperatingMode {
+	t.Helper()
+	sandboxes := &sandboxv1beta1.SandboxList{}
+	require.NoError(t, c.List(context.Background(), sandboxes))
+	modes := make(map[string]sandboxv1beta1.SandboxOperatingMode, len(sandboxes.Items))
+	for _, sandbox := range sandboxes.Items {
+		modes[sandbox.Name] = sandbox.Spec.OperatingMode
+	}
+	return modes
+}
+
+func getTestClaimCondition(t *testing.T, c client.Client, conditionType sandboxv1beta1.ConditionType) *metav1.Condition {
+	t.Helper()
+	claim := &extensionsv1beta1.SandboxClaim{}
+	require.NoError(t, c.Get(context.Background(), types.NamespacedName{Name: "claim", Namespace: "default"}, claim))
+	return meta.FindStatusCondition(claim.Status.Conditions, string(conditionType))
+}
+
+// TestSandboxClaimNetworkPolicyWriteFails covers a failed NetworkPolicy write on each reconcile that also writes the Sandbox.
+func TestSandboxClaimNetworkPolicyWriteFails(t *testing.T) {
+	const (
+		running   = sandboxv1beta1.SandboxOperatingModeRunning
+		suspended = sandboxv1beta1.SandboxOperatingModeSuspended
+	)
+	type modes = map[string]sandboxv1beta1.SandboxOperatingMode
+	claimPolicy := &extensionsv1beta1.SandboxClaimNetworkPolicy{Egress: egressTo(claimEgressCIDR)}
+	errForbidden := k8errors.NewForbidden(networkPolicyResource, networkPolicySandbox, errors.New("denied"))
+
+	testCases := []struct {
+		name          string
+		fixture       *operatingModeFixture
+		former        bool // whether a policy with the former rules stands
+		verb          string
+		err           error
+		wantSandboxes modes
+		wantInvalid   bool
+	}{
+		{name: "invalid create on a new claim", fixture: newOperatingModeFixture(running, "", claimPolicy), verb: "create", err: errInvalidPolicy, wantSandboxes: modes{}, wantInvalid: true},
+		{name: "invalid create on a resume", fixture: newOperatingModeFixture(running, suspended, claimPolicy), verb: "create", err: errInvalidPolicy, wantSandboxes: modes{networkPolicySandbox: suspended}, wantInvalid: true},
+		{name: "invalid update on a resume", fixture: newOperatingModeFixture(running, suspended, claimPolicy), former: true, verb: "update", err: errInvalidPolicy, wantSandboxes: modes{networkPolicySandbox: suspended}, wantInvalid: true},
+		{name: "invalid create on a suspend", fixture: newOperatingModeFixture(suspended, running, claimPolicy), verb: "create", err: errInvalidPolicy, wantSandboxes: modes{networkPolicySandbox: suspended}, wantInvalid: true},
+		{name: "invalid update on a suspend", fixture: newOperatingModeFixture(suspended, running, claimPolicy), former: true, verb: "update", err: errInvalidPolicy, wantSandboxes: modes{networkPolicySandbox: suspended}, wantInvalid: true},
+		{name: "invalid create on a new suspended claim", fixture: newOperatingModeFixture(suspended, "", claimPolicy), verb: "create", err: errInvalidPolicy, wantSandboxes: modes{"claim": suspended}, wantInvalid: true},
+		{name: "forbidden create on a new claim", fixture: newOperatingModeFixture(running, "", claimPolicy), verb: "create", err: errForbidden, wantSandboxes: modes{}},
+		{name: "forbidden create on a resume", fixture: newOperatingModeFixture(running, suspended, claimPolicy), verb: "create", err: errForbidden, wantSandboxes: modes{networkPolicySandbox: suspended}},
+		{name: "forbidden create on a suspend", fixture: newOperatingModeFixture(suspended, running, claimPolicy), verb: "create", err: errForbidden, wantSandboxes: modes{networkPolicySandbox: suspended}},
+		{name: "forbidden create on a new suspended claim", fixture: newOperatingModeFixture(suspended, "", claimPolicy), verb: "create", err: errForbidden, wantSandboxes: modes{"claim": suspended}},
+		{name: "forbidden delete on a resume", fixture: newOperatingModeFixture(running, suspended, nil), former: true, verb: "delete", err: errForbidden, wantSandboxes: modes{networkPolicySandbox: suspended}},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.former {
+				tc.fixture.policies = []client.Object{newClaimNetworkPolicy(tc.fixture.claim, networkPolicySandbox, formerEgressCIDR)}
+			}
+			baseClient := tc.fixture.build(t)
+			err := reconcileTestClaim(context.Background(), t, failNetworkPolicyCall(baseClient, tc.verb, tc.err))
+
+			ready := getTestClaimCondition(t, baseClient, sandboxv1beta1.SandboxConditionReady)
+			require.NotNil(t, ready)
+			require.Equal(t, metav1.ConditionFalse, ready.Status)
+			require.Equal(t, int64(7), ready.ObservedGeneration)
+			require.Contains(t, ready.Message, tc.err.Error())
+			if tc.wantInvalid {
+				require.NoError(t, err)
+				require.Equal(t, "NetworkPolicyError", ready.Reason)
+			} else {
+				require.ErrorIs(t, err, tc.err)
+				require.Equal(t, sandboxv1beta1.SandboxReasonReconcilerError, ready.Reason)
+				require.True(t, strings.HasPrefix(ready.Message, "Error seen: "), ready.Message)
+			}
+
+			require.Equal(t, tc.wantSandboxes, getTestSandboxes(t, baseClient))
+			policy := getNetworkPolicy(t, baseClient, networkPolicySandbox)
+			if tc.former {
+				require.NotNil(t, policy)
+				require.Equal(t, egressTo(formerEgressCIDR), policy.Spec.Egress)
+			} else {
+				require.Nil(t, policy)
+			}
+		})
+	}
+}
+
+func TestSandboxClaimNetworkPolicyConflictIsRetried(t *testing.T) {
+	fixture := newOperatingModeFixture(sandboxv1beta1.SandboxOperatingModeRunning, sandboxv1beta1.SandboxOperatingModeSuspended,
+		&extensionsv1beta1.SandboxClaimNetworkPolicy{Egress: egressTo(claimEgressCIDR)})
+	fixture.policies = []client.Object{newClaimNetworkPolicy(fixture.claim, networkPolicySandbox, formerEgressCIDR)}
+	baseClient := fixture.build(t)
+	conflict := k8errors.NewConflict(networkPolicyResource, networkPolicySandbox, errors.New("modified"))
+
+	err := reconcileTestClaim(context.Background(), t, failNetworkPolicyCall(baseClient, "update", conflict))
+	require.ErrorIs(t, err, conflict)
+	ready := getTestClaimCondition(t, baseClient, sandboxv1beta1.SandboxConditionReady)
+	require.Equal(t, sandboxv1beta1.SandboxReasonReconcilerError, ready.Reason)
+	require.True(t, strings.HasPrefix(ready.Message, "Error seen: "), ready.Message)
+	require.Equal(t, sandboxv1beta1.SandboxOperatingModeSuspended, getTestSandboxes(t, baseClient)[networkPolicySandbox])
+
+	var writes []string
+	err = reconcileTestClaim(context.Background(), t, recordWrites(baseClient, func(verb string, obj client.Object) {
+		switch obj.(type) {
+		case *networkingv1.NetworkPolicy:
+			writes = append(writes, verb+" NetworkPolicy")
+		case *sandboxv1beta1.Sandbox:
+			writes = append(writes, verb+" Sandbox")
+		}
+	}))
+	require.NoError(t, err)
+	require.Equal(t, []string{"update NetworkPolicy", "patch Sandbox"}, writes)
+	require.Equal(t, egressTo(claimEgressCIDR), getNetworkPolicy(t, baseClient, networkPolicySandbox).Spec.Egress)
+	require.Equal(t, sandboxv1beta1.SandboxOperatingModeRunning, getTestSandboxes(t, baseClient)[networkPolicySandbox])
+	ready = getTestClaimCondition(t, baseClient, sandboxv1beta1.SandboxConditionReady)
+	require.Equal(t, sandboxv1beta1.SandboxReasonSuspended, ready.Reason, "Ready must be forwarded from the Sandbox")
+	require.Equal(t, int64(7), ready.ObservedGeneration)
+	suspended := getTestClaimCondition(t, baseClient, sandboxv1beta1.SandboxConditionSuspended)
+	require.Equal(t, sandboxv1beta1.SandboxReasonSuspendedPodTerminated, suspended.Reason, "Suspended must be forwarded from the Sandbox")
+	require.Equal(t, int64(7), suspended.ObservedGeneration)
+}
+
+func TestSandboxClaimResumeDeletesNetworkPolicyOfAbsentField(t *testing.T) {
+	for _, deleted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("policy already deleted: %t", deleted), func(t *testing.T) {
+			fixture := newOperatingModeFixture(sandboxv1beta1.SandboxOperatingModeRunning, sandboxv1beta1.SandboxOperatingModeSuspended, nil)
+			fixture.policies = []client.Object{newClaimNetworkPolicy(fixture.claim, networkPolicySandbox, formerEgressCIDR)}
+			baseClient := fixture.build(t)
+			apiClient := baseClient
+			if deleted {
+				apiClient = failNetworkPolicyCall(baseClient, "delete", k8errors.NewNotFound(networkPolicyResource, networkPolicySandbox))
+			}
+			apiClient = interceptor.NewClient(apiClient, interceptor.Funcs{
+				Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+					if _, ok := obj.(*sandboxv1beta1.Sandbox); ok && !deleted {
+						require.Nil(t, getNetworkPolicy(t, baseClient, networkPolicySandbox), "the policy must be deleted before the Sandbox runs")
+					}
+					return c.Patch(ctx, obj, patch, opts...)
+				},
+			})
+
+			require.NoError(t, reconcileTestClaim(context.Background(), t, apiClient))
+			require.Equal(t, sandboxv1beta1.SandboxOperatingModeRunning, getTestSandboxes(t, baseClient)[networkPolicySandbox])
+		})
+	}
+}
+
+// TestSandboxClaimForeignNetworkPolicy covers a policy with the Sandbox's name that another object controls.
+func TestSandboxClaimForeignNetworkPolicy(t *testing.T) {
+	testCases := []struct {
+		name     string
+		policy   *extensionsv1beta1.SandboxClaimNetworkPolicy
+		wantMode sandboxv1beta1.SandboxOperatingMode
+		wantErr  bool
+	}{
+		{
+			name:     "field set",
+			policy:   &extensionsv1beta1.SandboxClaimNetworkPolicy{Egress: egressTo(claimEgressCIDR)},
+			wantMode: sandboxv1beta1.SandboxOperatingModeSuspended,
+			wantErr:  true,
+		},
+		{name: "field absent", wantMode: sandboxv1beta1.SandboxOperatingModeRunning},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newOperatingModeFixture(sandboxv1beta1.SandboxOperatingModeRunning, sandboxv1beta1.SandboxOperatingModeSuspended, tc.policy)
+			fixture.policies = []client.Object{newForeignNetworkPolicy(fixture.claim, networkPolicySandbox)}
+			baseClient := fixture.build(t)
+			before := getNetworkPolicy(t, baseClient, networkPolicySandbox)
+
+			err := reconcileTestClaim(context.Background(), t, baseClient)
+			ready := getTestClaimCondition(t, baseClient, sandboxv1beta1.SandboxConditionReady)
+			if tc.wantErr {
+				require.ErrorContains(t, err, "is not controlled by claim")
+				require.Equal(t, sandboxv1beta1.SandboxReasonReconcilerError, ready.Reason)
+				require.Equal(t, "Error seen: "+err.Error(), ready.Message)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, before, getNetworkPolicy(t, baseClient, networkPolicySandbox))
+			require.Equal(t, tc.wantMode, getTestSandboxes(t, baseClient)[networkPolicySandbox])
+		})
+	}
+}
+
+func TestSandboxClaimAdoptionReconcilesNetworkPolicy(t *testing.T) {
+	for _, invalid := range []bool{false, true} {
+		t.Run(fmt.Sprintf("invalid policy: %t", invalid), func(t *testing.T) {
+			claim, template, warmPool, _ := newOptimisticLockTestObjects()
+			claim.Annotations = nil
+			claim.Status = extensionsv1beta1.SandboxClaimStatus{}
+			claim.Spec.NetworkPolicy = &extensionsv1beta1.SandboxClaimNetworkPolicy{Egress: egressTo(claimEgressCIDR)}
+			candidate := newPoolCandidateSandbox("pool-sandbox")
+			baseClient := fake.NewClientBuilder().WithScheme(newScheme(t)).
+				WithObjects(claim, template, warmPool, candidate).WithStatusSubresource(claim).Build()
+			apiClient := baseClient
+			if invalid {
+				apiClient = failNetworkPolicyCall(baseClient, "create", errInvalidPolicy)
+			}
+			warmQueue := queue.NewSimpleSandboxQueue()
+			warmQueue.Add(queue.GetNamespacedWarmPoolName("default", warmPool.Name), queue.SandboxKey{Namespace: "default", Name: candidate.Name})
+			reconciler := &SandboxClaimReconciler{
+				Client: apiClient, Scheme: newScheme(t), Recorder: events.NewFakeRecorder(10),
+				Tracer: asmetrics.NewNoOp(), WarmSandboxQueue: warmQueue,
+			}
+
+			key := client.ObjectKeyFromObject(claim)
+			_, err := reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: key})
+			require.NoError(t, err)
+
+			require.NoError(t, baseClient.Get(context.Background(), key, claim))
+			require.Equal(t, candidate.Name, claim.Status.SandboxStatus.Name)
+			adopted := &sandboxv1beta1.Sandbox{}
+			require.NoError(t, baseClient.Get(context.Background(), client.ObjectKeyFromObject(candidate), adopted))
+			require.True(t, metav1.IsControlledBy(adopted, claim))
+
+			ready := meta.FindStatusCondition(claim.Status.Conditions, string(sandboxv1beta1.SandboxConditionReady))
+			policy := getNetworkPolicy(t, baseClient, candidate.Name)
+			if invalid {
+				require.Equal(t, metav1.ConditionFalse, ready.Status)
+				require.Equal(t, "NetworkPolicyError", ready.Reason)
+				require.Nil(t, policy)
+				return
+			}
+			require.Equal(t, metav1.ConditionTrue, ready.Status)
+			require.NotNil(t, policy)
+			require.True(t, metav1.IsControlledBy(policy, claim))
+			require.Equal(t, egressTo(claimEgressCIDR), policy.Spec.Egress)
+		})
+	}
+}
+
+// TestSandboxClaimSuspendFails covers a failed suspend, alone and together with a failure that is not retried by itself.
+func TestSandboxClaimSuspendFails(t *testing.T) {
+	errPatch := errors.New("patch failed")
+	for _, invalid := range []bool{false, true} {
+		t.Run(fmt.Sprintf("invalid policy: %t", invalid), func(t *testing.T) {
+			baseClient := newOperatingModeFixture(sandboxv1beta1.SandboxOperatingModeSuspended, sandboxv1beta1.SandboxOperatingModeRunning,
+				&extensionsv1beta1.SandboxClaimNetworkPolicy{Egress: egressTo(claimEgressCIDR)}).build(t)
+			apiClient := baseClient
+			if invalid {
+				apiClient = failNetworkPolicyCall(baseClient, "create", errInvalidPolicy)
+			}
+			failingClient := interceptor.NewClient(apiClient, interceptor.Funcs{
+				Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+					if _, ok := obj.(*sandboxv1beta1.Sandbox); ok {
+						return errPatch
+					}
+					return c.Patch(ctx, obj, patch, opts...)
+				},
+			})
+
+			err := reconcileTestClaim(context.Background(), t, failingClient)
+			require.ErrorIs(t, err, errPatch, "the failed suspend must be retried")
+			ready := getTestClaimCondition(t, baseClient, sandboxv1beta1.SandboxConditionReady)
+			require.Equal(t, sandboxv1beta1.SandboxReasonReconcilerError, ready.Reason)
+			require.Contains(t, ready.Message, errPatch.Error())
+			if invalid {
+				require.Contains(t, ready.Message, errInvalidPolicy.Error())
+			} else {
+				require.NotNil(t, getNetworkPolicy(t, baseClient, networkPolicySandbox), "a failed suspend must not block the policy")
+			}
+
+			require.NoError(t, reconcileTestClaim(context.Background(), t, apiClient))
+			require.Equal(t, sandboxv1beta1.SandboxOperatingModeSuspended, getTestSandboxes(t, baseClient)[networkPolicySandbox])
+		})
+	}
+}
+
+func TestSandboxClaimReconcileCanceledDuringNetworkPolicyWrite(t *testing.T) {
+	baseClient := newOperatingModeFixture(sandboxv1beta1.SandboxOperatingModeRunning, sandboxv1beta1.SandboxOperatingModeSuspended,
+		&extensionsv1beta1.SandboxClaimNetworkPolicy{Egress: egressTo(claimEgressCIDR)}).build(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	apiClient := interceptor.NewClient(baseClient, interceptor.Funcs{
+		Create: func(ctx context.Context, _ client.WithWatch, _ client.Object, _ ...client.CreateOption) error {
+			cancel()
+			return ctx.Err()
+		},
+		SubResourcePatch: func(ctx context.Context, _ client.Client, _ string, _ client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
+			return ctx.Err()
+		},
+	})
+
+	require.ErrorIs(t, reconcileTestClaim(ctx, t, apiClient), context.Canceled)
+	require.Equal(t, sandboxv1beta1.SandboxOperatingModeSuspended, getTestSandboxes(t, baseClient)[networkPolicySandbox])
+	require.Nil(t, getNetworkPolicy(t, baseClient, networkPolicySandbox))
+}
+
+// TestSandboxClaimResumeUsesCurrentTemplate compares the resumed Sandbox with the one that a new claim gets.
+func TestSandboxClaimResumeUsesCurrentTemplate(t *testing.T) {
+	created := newOperatingModeFixture(sandboxv1beta1.SandboxOperatingModeRunning, "", nil).build(t)
+	require.NoError(t, reconcileTestClaim(context.Background(), t, created))
+	want := &sandboxv1beta1.Sandbox{}
+	require.NoError(t, created.Get(context.Background(), types.NamespacedName{Name: "claim", Namespace: "default"}, want))
+	require.Equal(t, sandboxv1beta1.SandboxOperatingModeRunning, want.Spec.OperatingMode)
+
+	fixture := newOperatingModeFixture(sandboxv1beta1.SandboxOperatingModeRunning, sandboxv1beta1.SandboxOperatingModeSuspended, nil)
+	resumed := fixture.build(t)
+	require.NoError(t, reconcileTestClaim(context.Background(), t, resumed))
+	got := &sandboxv1beta1.Sandbox{}
+	require.NoError(t, resumed.Get(context.Background(), client.ObjectKeyFromObject(fixture.sandbox), got))
+
+	require.Equal(t, sandboxv1beta1.SandboxOperatingModeRunning, got.Spec.OperatingMode)
+	require.Equal(t, want.Spec.PodTemplate, got.Spec.PodTemplate)
+	require.Equal(t, "claim-uid", got.Spec.PodTemplate.ObjectMeta.Labels[extensionsv1beta1.SandboxIDLabel])
+	require.Equal(t, []corev1.EnvVar{{Name: "FROM_CLAIM", Value: "yes"}}, got.Spec.PodTemplate.Spec.Containers[0].Env)
+	require.Equal(t, want.Labels[sandboxTemplateRefHash], got.Labels[sandboxTemplateRefHash])
+	require.Equal(t, "current-template", got.Annotations[sandboxv1beta1.SandboxTemplateRefAnnotation])
+	require.Equal(t, fixture.sandbox.Spec.VolumeClaimTemplates, got.Spec.VolumeClaimTemplates)
+
+	require.NoError(t, reconcileTestClaim(context.Background(), t, recordWrites(resumed, func(verb string, obj client.Object) {
+		if _, ok := obj.(*sandboxv1beta1.Sandbox); ok {
+			t.Errorf("unexpected %s of the Sandbox on a claim that did not change", verb)
+		}
+	})))
+}
+
+func TestSandboxClaimResumeFails(t *testing.T) {
+	errPatch := errors.New("patch failed")
+	testCases := []struct {
+		name       string
+		mutate     func(*testing.T, *operatingModeFixture, client.Client)
+		patchErr   error
+		wantReason string
+		wantErr    string
+	}{
+		{
+			name: "warm pool is missing",
+			mutate: func(t *testing.T, _ *operatingModeFixture, c client.Client) {
+				require.NoError(t, c.Delete(context.Background(), &extensionsv1beta1.SandboxWarmPool{ObjectMeta: metav1.ObjectMeta{Name: "pool", Namespace: "default"}}))
+			},
+			wantReason: "WarmPoolNotFound",
+		},
+		{
+			name: "template is missing",
+			mutate: func(t *testing.T, f *operatingModeFixture, c client.Client) {
+				require.NoError(t, c.Delete(context.Background(), f.template))
+			},
+			wantReason: "TemplateNotFound",
+		},
+		{
+			name: "template rejects the claim's environment variables",
+			mutate: func(t *testing.T, f *operatingModeFixture, c client.Client) {
+				template := &extensionsv1beta1.SandboxTemplate{}
+				require.NoError(t, c.Get(context.Background(), client.ObjectKeyFromObject(f.template), template))
+				template.Spec.EnvVarsInjectionPolicy = extensionsv1beta1.EnvVarsInjectionPolicyDisallowed
+				require.NoError(t, c.Update(context.Background(), template))
+			},
+			wantReason: "EnvVarsInjectionRejected",
+		},
+		{
+			name:       "patch fails",
+			patchErr:   errPatch,
+			wantReason: sandboxv1beta1.SandboxReasonReconcilerError,
+			wantErr:    errPatch.Error(),
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newOperatingModeFixture(sandboxv1beta1.SandboxOperatingModeRunning, sandboxv1beta1.SandboxOperatingModeSuspended, nil)
+			baseClient := fixture.build(t)
+			if tc.mutate != nil {
+				tc.mutate(t, fixture, baseClient)
+			}
+			err := reconcileTestClaim(context.Background(), t, interceptor.NewClient(baseClient, interceptor.Funcs{
+				Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+					if _, ok := obj.(*sandboxv1beta1.Sandbox); ok && tc.patchErr != nil {
+						return tc.patchErr
+					}
+					return c.Patch(ctx, obj, patch, opts...)
+				},
+			}))
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, tc.wantReason, getTestClaimCondition(t, baseClient, sandboxv1beta1.SandboxConditionReady).Reason)
+
+			got := &sandboxv1beta1.Sandbox{}
+			require.NoError(t, baseClient.Get(context.Background(), client.ObjectKeyFromObject(fixture.sandbox), got))
+			require.Equal(t, fixture.sandbox.Spec, got.Spec, "a failed resume must leave the Sandbox unchanged")
+		})
+	}
+}
+
+// TestSandboxClaimSuspendNeedsNoTemplate covers the failures that stop a reconcile after the suspend.
+func TestSandboxClaimSuspendNeedsNoTemplate(t *testing.T) {
+	fixture := newOperatingModeFixture(sandboxv1beta1.SandboxOperatingModeSuspended, sandboxv1beta1.SandboxOperatingModeRunning, nil)
+	fixture.claim.Spec.AdditionalPodMetadata.Annotations = map[string]string{"example.com/run": "r1"}
+	baseClient := fixture.build(t)
+	require.NoError(t, baseClient.Delete(context.Background(), fixture.template))
+
+	require.NoError(t, reconcileTestClaim(context.Background(), t, baseClient))
+	require.Equal(t, "TemplateNotFound", getTestClaimCondition(t, baseClient, sandboxv1beta1.SandboxConditionReady).Reason)
+	require.Equal(t, sandboxv1beta1.SandboxOperatingModeSuspended, getTestSandboxes(t, baseClient)[networkPolicySandbox])
+}
+
+func TestSandboxClaimInvalidMetadata(t *testing.T) {
+	const (
+		running   = sandboxv1beta1.SandboxOperatingModeRunning
+		suspended = sandboxv1beta1.SandboxOperatingModeSuspended
+	)
+	errGet := errors.New("get failed")
+	testCases := []struct {
+		name        string
+		claimMode   sandboxv1beta1.SandboxOperatingMode
+		sandboxMode sandboxv1beta1.SandboxOperatingMode
+		foreign     bool
+		getErr      error
+		wantMode    sandboxv1beta1.SandboxOperatingMode
+		wantPolicy  bool
+	}{
+		{name: "suspend lands", claimMode: suspended, sandboxMode: running, wantMode: suspended, wantPolicy: true},
+		{name: "running Sandbox gets the policy", claimMode: running, sandboxMode: running, wantMode: running, wantPolicy: true},
+		{name: "resume waits", claimMode: running, sandboxMode: suspended, wantMode: suspended, wantPolicy: true},
+		{name: "no Sandbox", claimMode: suspended},
+		{name: "Sandbox of another claim", claimMode: suspended, sandboxMode: running, foreign: true, wantMode: running},
+		{name: "Sandbox lookup fails", claimMode: suspended, sandboxMode: running, getErr: errGet, wantMode: running},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newOperatingModeFixture(tc.claimMode, tc.sandboxMode, &extensionsv1beta1.SandboxClaimNetworkPolicy{Egress: egressTo(claimEgressCIDR)})
+			fixture.claim.Spec.AdditionalPodMetadata.Labels = map[string]string{"not a valid key": "x"}
+			if tc.foreign {
+				fixture.sandbox.OwnerReferences[0].UID = "another-claim-uid"
+			}
+			baseClient := fixture.build(t)
+			err := reconcileTestClaim(context.Background(), t, interceptor.NewClient(baseClient, interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, ok := obj.(*sandboxv1beta1.Sandbox); ok && tc.getErr != nil {
+						return tc.getErr
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+			}))
+
+			ready := getTestClaimCondition(t, baseClient, sandboxv1beta1.SandboxConditionReady)
+			require.Contains(t, ready.Message, ErrInvalidMetadata.Error())
+			if tc.getErr != nil {
+				require.ErrorIs(t, err, tc.getErr)
+				require.Equal(t, sandboxv1beta1.SandboxReasonReconcilerError, ready.Reason)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, "InvalidMetadata", ready.Reason)
+			}
+			require.Equal(t, tc.wantMode, getTestSandboxes(t, baseClient)[networkPolicySandbox])
+			require.Equal(t, tc.wantPolicy, getNetworkPolicy(t, baseClient, networkPolicySandbox) != nil)
+		})
+	}
+}
+
+func TestSandboxClaimMirrorsSuspendedCondition(t *testing.T) {
+	suspendedType := string(sandboxv1beta1.SandboxConditionSuspended)
+	testCases := []struct {
+		name       string
+		onClaim    []metav1.Condition
+		sandbox    *sandboxv1beta1.Sandbox
+		wantStatus metav1.ConditionStatus
+		wantReason string
+	}{
+		{
+			name: "Sandbox reports the condition",
+			sandbox: &sandboxv1beta1.Sandbox{Status: sandboxv1beta1.SandboxStatus{Conditions: []metav1.Condition{
+				{Type: suspendedType, Status: metav1.ConditionTrue, Reason: sandboxv1beta1.SandboxReasonSuspendedPodTerminated, ObservedGeneration: 2},
+			}}},
+			wantStatus: metav1.ConditionTrue,
+			wantReason: sandboxv1beta1.SandboxReasonSuspendedPodTerminated,
+		},
+		{
+			name:    "Sandbox has not reported it yet",
+			sandbox: &sandboxv1beta1.Sandbox{},
+		},
+		{
+			name:       "Sandbox is gone",
+			onClaim:    []metav1.Condition{{Type: suspendedType, Status: metav1.ConditionTrue, Reason: sandboxv1beta1.SandboxReasonSuspendedPodTerminated, ObservedGeneration: 2}},
+			wantStatus: metav1.ConditionUnknown,
+			wantReason: "SandboxStateUnknown",
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			claim := newNetworkPolicyClaim(nil)
+			claim.Status.Conditions = tc.onClaim
+			(&SandboxClaimReconciler{}).computeAndSetStatus(claim, tc.sandbox, nil, false)
+
+			got := meta.FindStatusCondition(claim.Status.Conditions, suspendedType)
+			if tc.wantStatus == "" {
+				require.Nil(t, got)
+				return
+			}
+			require.NotNil(t, got)
+			require.Equal(t, tc.wantStatus, got.Status)
+			require.Equal(t, tc.wantReason, got.Reason)
+			require.Equal(t, claim.Generation, got.ObservedGeneration)
+			if tc.sandbox != nil {
+				require.Equal(t, int64(2), tc.sandbox.Status.Conditions[0].ObservedGeneration, "the Sandbox's condition must not change")
+			}
+		})
+	}
+}
+
+func TestCombineReconcileErrors(t *testing.T) {
+	retried, otherRetried := errors.New("retried"), errors.New("other retried")
+	suppressed := fmt.Errorf("%w: bad rule", ErrNetworkPolicyInvalid)
+	testCases := []struct {
+		name          string
+		first, second error
+		wantIs        error
+		wantMessage   string
+	}{
+		{name: "first only", first: suppressed, wantIs: suppressed, wantMessage: "invalid network policy: bad rule"},
+		{name: "second only", second: retried, wantIs: retried, wantMessage: "retried"},
+		{name: "both retried", first: retried, second: otherRetried, wantIs: retried, wantMessage: "retried; other retried"},
+		{name: "first suppressed", first: suppressed, second: retried, wantIs: retried, wantMessage: "retried; invalid network policy: bad rule"},
+		{name: "second suppressed", first: retried, second: suppressed, wantIs: retried, wantMessage: "retried; invalid network policy: bad rule"},
+		{name: "both suppressed", first: suppressed, second: ErrInvalidMetadata, wantIs: suppressed, wantMessage: "invalid network policy: bad rule; invalid additionalPodMetadata"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := combineReconcileErrors(tc.first, tc.second)
+			require.ErrorIs(t, got, tc.wantIs)
+			require.EqualError(t, got, tc.wantMessage)
+			require.Equal(t, shouldSuppressError(tc.wantIs), shouldSuppressError(got))
+		})
+	}
+	require.NoError(t, combineReconcileErrors(nil, nil))
 }

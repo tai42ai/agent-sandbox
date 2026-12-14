@@ -232,7 +232,9 @@ def unbind_workspace(employee: str):
     """
     pod = pod_of(employee)
     if pod is None or not pod.spec.node_name:
-        return  # no pod, or not on a node yet: nothing is bound
+        # No pod, one on no node yet, or only one whose teardown has already
+        # begun: there is no teardown left to hold back.
+        return
     daemon_bind(pod, employee, action="unbind", retries=3)
 
 

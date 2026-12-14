@@ -1,1 +1,1 @@
-# chart defaults; image.tag comes from helm-lint-extra-args in dev/tools/ct/ct.yaml
+# chart defaults; image.repository and image.tag come from helm-lint-extra-args in dev/tools/ct/ct.yaml

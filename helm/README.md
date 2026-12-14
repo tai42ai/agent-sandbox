@@ -5,12 +5,15 @@ CRDs are bundled in the `crds/` directory and are installed automatically by Hel
 
 ## Installation
 
+The chart has no default controller image. Set `image.repository` and `image.tag` to an image built from this repository: one that the [release workflow](../docs/release.md#release-workflow) published, or one that you [pushed yourself](../docs/development.md#pushing-to-a-container-registry). [Deploying to cluster](../docs/development.md#deploying-to-cluster) says what is missing with another image.
+
 ### Basic install
 
 ```bash
 helm install agent-sandbox ./helm/ \
   --namespace agent-sandbox-system \
   --create-namespace \
+  --set image.repository=<repository> \
   --set image.tag=<version>
 ```
 
@@ -22,6 +25,7 @@ Extensions add support for `SandboxWarmPool`, `SandboxTemplate`, and `SandboxCla
 helm install agent-sandbox ./helm/ \
   --namespace agent-sandbox-system \
   --create-namespace \
+  --set image.repository=<repository> \
   --set image.tag=<version> \
   --set controller.extensions=true
 ```
@@ -31,6 +35,7 @@ helm install agent-sandbox ./helm/ \
 ```bash
 helm install agent-sandbox ./helm/ \
   --namespace my-namespace \
+  --set image.repository=<repository> \
   --set image.tag=<version> \
   --set namespace.create=false \
   --set namespace.name=my-namespace
@@ -42,6 +47,7 @@ helm install agent-sandbox ./helm/ \
 helm upgrade agent-sandbox ./helm/ \
   --namespace agent-sandbox-system \
   --reuse-values \
+  --set image.repository=<repository> \
   --set image.tag=<new-version>
 ```
 
@@ -76,7 +82,7 @@ The following table lists the configurable parameters and their defaults. For fl
 | Parameter | Description | Default |
 |-----------|-------------|---------|
 | `image.tag` | Controller image tag — **required** | `""` |
-| `image.repository` | Controller image repository | `registry.k8s.io/agent-sandbox/agent-sandbox-controller` |
+| `image.repository` | Controller image repository, without the tag — **required** | `""` |
 | `image.pullPolicy` | Image pull policy | `IfNotPresent` |
 | `imagePullSecrets` | List of image pull secrets (e.g. `[{name: my-secret}]`) to add to the Deployment | `[]` |
 | `replicaCount` | Number of controller replicas | `1` |
@@ -140,6 +146,7 @@ To let the Prometheus Operator both scrape the controller and load the chart's s
 helm install agent-sandbox ./helm/ \
   --namespace agent-sandbox-system \
   --create-namespace \
+  --set image.repository=<repository> \
   --set image.tag=<version> \
   --set metrics.serviceMonitor.enabled=true \
   --set metrics.prometheusRule.enabled=true \

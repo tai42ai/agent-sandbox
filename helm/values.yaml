@@ -4,7 +4,9 @@ namespace:
   name: agent-sandbox-system
 
 image:
-  repository: registry.k8s.io/agent-sandbox/agent-sandbox-controller
+  # required: an image built from this repository. Other builds of the
+  # controller can ignore fields of the CRDs in this chart.
+  repository: ""
   tag: ""  # required, eg. v0.3.10
   pullPolicy: IfNotPresent
 

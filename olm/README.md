@@ -101,13 +101,15 @@ From `olm/`, after syncing manifests and ensuring the controller image you want 
 
 ```sh
 export VERSION=0.4.6
-export IMG=registry.k8s.io/agent-sandbox/agent-sandbox-controller:v${VERSION}
+export IMG=<registry>/agent-sandbox-controller:v${VERSION}   # built from this repository
 export IMAGE_TAG_BASE=quay.io/you/agent-sandbox-operator   # required for bundle-build; or set BUNDLE_IMG instead
 
 make bundle
 make bundle-build
 make bundle-push
 ```
+
+Always set `IMG`. Its default, which the committed bundle also names, is the image that `kubernetes-sigs/agent-sandbox` publishes. [Deploying to cluster](../docs/development.md#deploying-to-cluster) says what is missing with that image and the CRDs of this repository.
 
 `make bundle` refreshes `config/` from `../k8s`, stamps the CSV with `VERSION`, and sets the related image to `IMG`. Set `IMAGE_TAG_BASE` to your OCI registry prefix before `bundle-build` / `bundle-push`; `BUNDLE_IMG` is then `${IMAGE_TAG_BASE}-bundle:v${VERSION}`. Override the full tag with `BUNDLE_IMG` if needed (e.g. `make bundle-push BUNDLE_IMG=quay.io/you/agent-sandbox-operator-bundle:v0.4.6`). You need registry credentials and a container runtime (`docker` or `podman`) for `bundle-build` / `bundle-push`.
 
@@ -117,7 +119,7 @@ Log in to a Kubernetes cluster that can run OLM (for example OpenShift, or a kin
 
 ```sh
 export VERSION=0.4.6
-export IMG=registry.k8s.io/agent-sandbox/agent-sandbox-controller:v${VERSION}
+export IMG=<registry>/agent-sandbox-controller:v${VERSION}   # built from this repository
 export IMAGE_TAG_BASE=your-registry/agent-sandbox-operator   # required for bundle-build
 export BUNDLE_IMG=${IMAGE_TAG_BASE}-bundle:v${VERSION}         # or set BUNDLE_IMG directly
 

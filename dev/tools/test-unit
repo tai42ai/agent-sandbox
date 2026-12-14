@@ -126,6 +126,11 @@ PYTHON_TEST_SUITES = [
         "requirements": "requirements.txt",
     },
     {
+        "name": "openclaw-fleet-portal",
+        "dir": os.path.join("examples", "openclaw-fleet-gke", "40-fleet-portal"),
+        "requirements": "requirements.txt",
+    },
+    {
         "name": "kata-aks-agent",
         "dir": os.path.join("examples", "kata-aks", "agent"),
         "requirements": "requirements.txt",

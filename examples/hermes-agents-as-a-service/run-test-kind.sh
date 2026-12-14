@@ -59,14 +59,14 @@ kubectl -n "$NS" exec "$POD" -- sh -c 'echo "remember me" > /opt/data/marker.txt
 pass "marker written in $POD"
 
 echo "=== 4. suspend (pod deleted, PVC + Service retained)"
-kubectl -n "$NS" patch sandbox "$SB" --type merge -p '{"spec":{"operatingMode":"Suspended"}}'
+kubectl -n "$NS" patch sandboxclaim hermes-alice --type merge -p '{"spec":{"operatingMode":"Suspended"}}'
 kubectl -n "$NS" wait --for=delete "pod/$POD" --timeout=120s
 kubectl -n "$NS" get pvc "data-$SB" >/dev/null || fail "PVC was not retained"
 kubectl -n "$NS" get svc "$SB" >/dev/null || fail "Service was not retained"
 pass "suspended: pod gone, PVC and Service retained"
 
 echo "=== 5. resume and verify state survived"
-kubectl -n "$NS" patch sandbox "$SB" --type merge -p '{"spec":{"operatingMode":"Running"}}'
+kubectl -n "$NS" patch sandboxclaim hermes-alice --type merge -p '{"spec":{"operatingMode":"Running"}}'
 kubectl -n "$NS" wait sandbox "$SB" --for=condition=Ready --timeout=180s
 POD="$SB"
 MARKER=$(kubectl -n "$NS" exec "$POD" -- cat /opt/data/marker.txt)

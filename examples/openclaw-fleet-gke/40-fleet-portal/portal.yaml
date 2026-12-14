@@ -7,8 +7,8 @@ metadata:
   name: fleet-portal
   namespace: openclaw-fleet
 ---
-# Least privilege: claims are created/deleted per employee; sandboxes are
-# read and patched (operatingMode flips); pods are only read (to locate the
+# Least privilege: claims are created/deleted per employee and patched
+# (operatingMode flips); sandboxes are only read; pods are only read (to locate the
 # adopted pod and the storage daemon on its node); Services are managed for
 # the per-employee ExternalName aliases.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -19,10 +19,10 @@ metadata:
 rules:
   - apiGroups: ["extensions.agents.x-k8s.io"]
     resources: ["sandboxclaims"]
-    verbs: ["get", "list", "create", "delete"]
+    verbs: ["get", "list", "create", "patch", "delete"]
   - apiGroups: ["agents.x-k8s.io"]
     resources: ["sandboxes"]
-    verbs: ["get", "list", "patch"]
+    verbs: ["get", "list"]
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list"]

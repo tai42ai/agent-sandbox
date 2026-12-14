@@ -28,6 +28,9 @@ setup):
 > (`examples/podsnapshot-golden-warmpool/`) validates the same CRDs against
 > v1.0.0+. If snapshots trigger but restores cold-start, check your
 > controller version against the guide before debugging anything else.
+> Steps 2 and 3 also need a controller version whose `SandboxClaim` has
+> `spec.operatingMode` (check with
+> `kubectl explain sandboxclaim.spec.operatingMode`).
 
 ## 1. Snapshot one employee's sandbox
 
@@ -73,7 +76,7 @@ the checkpoint uploads — the session is not interrupted yet.)
 Same dial as Tier 1 — **gate this on the snapshot being Ready** (step 1):
 
 ```sh
-kubectl -n openclaw-fleet patch sandbox "$SB" --type merge \
+kubectl -n openclaw-fleet patch sandboxclaim "oc-$EMP" --type merge \
     -p '{"spec":{"operatingMode":"Suspended"}}'
 kubectl -n openclaw-fleet wait --for=delete "pod/$SB" --timeout=120s
 ```
@@ -83,14 +86,14 @@ workspace, and the snapshot in GCS remain.
 
 ## 3. Wake: restore with memory intact
 
-Flip back to `Running`. The recreated pod matches
+Flip the claim back to `Running`. The recreated pod matches
 [10-policy.yaml](10-policy.yaml) and restores from the latest Ready snapshot
 in **its own** per-sandbox group (`agents.x-k8s.io/sandbox-name-hash`) —
 no restore-side object needed:
 
 ```sh
 WAKE_START=$(date +%s)
-kubectl -n openclaw-fleet patch sandbox "$SB" --type merge \
+kubectl -n openclaw-fleet patch sandboxclaim "oc-$EMP" --type merge \
     -p '{"spec":{"operatingMode":"Running"}}'
 kubectl -n openclaw-fleet wait sandbox "$SB" --for=condition=Ready --timeout=300s
 echo "wake-up duration: $(( $(date +%s) - WAKE_START ))s"

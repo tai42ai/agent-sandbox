@@ -20,7 +20,7 @@ never in the main path.
 |---|---|---|---|
 | 1 | Startup: warm-pool claims (record expected vs. actual), image-cache-accelerated batch creation | `SandboxWarmPool` + warm `SandboxClaim` adoption; image streaming + optional secondary boot disk | `run-test-gke.sh` §1, [`tools/measure-claim-latency.sh`](tools/measure-claim-latency.sh) |
 | 2 | Deletion succeeds; all resources released | claim delete cascades sandbox/pod/Service; portal purges alias + workspace | `run-test-gke.sh` §2 |
-| 3 | Sleep releases resources; wake-up duration recorded | `Sandbox.spec.operatingMode` (disk-tier) and GKE Pod Snapshots (memory-tier) | `run-test-gke.sh` §3, [`60-snapshots/`](60-snapshots/) |
+| 3 | Sleep releases resources; wake-up duration recorded | `SandboxClaim.spec.operatingMode` (disk-tier) and GKE Pod Snapshots (memory-tier) | `run-test-gke.sh` §3, [`60-snapshots/`](60-snapshots/) |
 | 4 | Image updates for sandboxes AND the warm pool, auto-restart post-update; CPU/memory scale-up plan | template bump → `Recreate` pool refresh → rate-limited per-employee rebuilds (same path resizes CPU/memory) | `run-test-gke.sh` §4, [`70-rolling-update.sh`](70-rolling-update.sh) |
 | 5 | Storage: high-speed NAS ONLY (block SSD too expensive); NAS attach limits need a solution for 9,000 users × 20 GB | ONE shared Filestore **zonal (high-speed SSD NAS)** volume, per-employee subdirectories **late-bound** into running warm pods — 1 PV per ~5,000 users | `run-test-gke.sh` §5 |
 | 6 | Distinct, persistent access address per sandbox (e.g. employee ID) | per-sandbox headless Service + `oc-<employee>` alias + Gateway API + [sandbox-router](../../sandbox-router/) path routing | `run-test-gke.sh` §6 |
@@ -144,7 +144,9 @@ with a gVisor node pool on `c3-standard-8` (non-E2 and the same series as
 the measured results — Pod Snapshots restore only onto the same machine
 series, so pick one series and keep the fleet on it), image streaming, the
 Filestore CSI driver, Gateway API, and the agent-sandbox controller with
-extensions.
+extensions. Suspend and wake need a controller version whose `SandboxClaim` has
+`spec.operatingMode`; check with
+`kubectl explain sandboxclaim.spec.operatingMode`.
 
 ### 2. Secrets, storage, template, pool
 
@@ -361,7 +363,7 @@ building blocks — see its [README](../../sandbox-router/README.md)).
 
 ### Cost dials
 
-Suspend (`operatingMode`) releases all compute while keeping identity +
+Suspend (the claim's `operatingMode`) releases all compute while keeping identity +
 storage: an employee active 8h/day costs ~1/3 of always-on. The portal's
 idle sweeper (`IDLE_TIMEOUT`) automates this; Pod Snapshots
 ([`60-snapshots/`](60-snapshots/)) make the wake seamless for in-flight
@@ -401,7 +403,7 @@ costs on the road from PoC to 9,000-seat production.
    boundary, and there is a controller-version pin caveat. See
    [`60-snapshots/30-snapshot-hibernate.md`](60-snapshots/30-snapshot-hibernate.md).
 4. **No in-platform idle detection or auto-suspend.** The suspend
-   *primitive* is platform (`operatingMode`, lifecycle `shutdownTime`);
+   *primitive* is platform (the claim's `operatingMode`, lifecycle `shutdownTime`);
    deciding *when* is the operator's job. The portal's `IDLE_TIMEOUT`
    sweeper is demo-grade: in-memory clock, single replica, and it only
    sees portal traffic, not router traffic. Auto-suspend/scale-to-zero are

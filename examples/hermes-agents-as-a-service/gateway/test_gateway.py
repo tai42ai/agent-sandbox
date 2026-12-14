@@ -121,29 +121,53 @@ def test_condition_false_when_no_status(gw):
 
 # --- derive_state() --------------------------------------------------------
 
+def _claim(mode="Running"):
+    return {"metadata": {"name": "hermes-alice"}, "spec": {"operatingMode": mode},
+            "status": {"sandbox": {"name": "hermes-alice-sbx"}}}
+
+
+def _sandbox(mode="Running", true_condition=None):
+    conditions = [{"type": true_condition, "status": "True"}] if true_condition else []
+    return {"metadata": {"name": "hermes-alice-sbx"}, "spec": {"operatingMode": mode},
+            "status": {"conditions": conditions}}
+
+
 def test_derive_state_provisioning_when_sandbox_missing(gw):
-    assert gw.module.derive_state(None) == "Provisioning"
+    assert gw.module.derive_state(_claim(), None) == "Provisioning"
 
 
 def test_derive_state_ready(gw):
-    sandbox = {"spec": {}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}}
-    assert gw.module.derive_state(sandbox) == "Ready"
+    assert gw.module.derive_state(_claim(), _sandbox(true_condition="Ready")) == "Ready"
+
+
+def test_derive_state_ready_when_mode_is_unset(gw):
+    claim, sandbox = _claim(), _sandbox(true_condition="Ready")
+    claim["spec"], sandbox["spec"] = {}, {}
+    assert gw.module.derive_state(claim, sandbox) == "Ready"
 
 
 def test_derive_state_waking_when_not_yet_ready(gw):
-    sandbox = {"spec": {"operatingMode": "Running"}, "status": {"conditions": []}}
-    assert gw.module.derive_state(sandbox) == "Waking"
+    assert gw.module.derive_state(_claim(), _sandbox()) == "Waking"
 
 
 def test_derive_state_suspended(gw):
-    sandbox = {"spec": {"operatingMode": "Suspended"},
-               "status": {"conditions": [{"type": "Suspended", "status": "True"}]}}
-    assert gw.module.derive_state(sandbox) == "Suspended"
+    sandbox = _sandbox("Suspended", true_condition="Suspended")
+    assert gw.module.derive_state(_claim("Suspended"), sandbox) == "Suspended"
 
 
 def test_derive_state_suspending_while_mode_flipped_but_not_settled(gw):
-    sandbox = {"spec": {"operatingMode": "Suspended"}, "status": {"conditions": []}}
-    assert gw.module.derive_state(sandbox) == "Suspending"
+    assert gw.module.derive_state(_claim("Suspended"), _sandbox("Suspended")) == "Suspending"
+
+
+def test_derive_state_suspending_before_the_sandbox_follows_the_claim(gw):
+    # The pod is still Ready, but the controller is about to delete it.
+    sandbox = _sandbox("Running", true_condition="Ready")
+    assert gw.module.derive_state(_claim("Suspended"), sandbox) == "Suspending"
+
+
+def test_derive_state_waking_before_the_sandbox_follows_the_claim(gw):
+    sandbox = _sandbox("Suspended", true_condition="Ready")
+    assert gw.module.derive_state(_claim("Running"), sandbox) == "Waking"
 
 
 # --- authorized() ----------------------------------------------------------
@@ -151,6 +175,12 @@ def test_derive_state_suspending_while_mode_flipped_but_not_settled(gw):
 def _claim_for_token(module, token):
     return {"metadata": {"annotations": {
         module.TOKEN_ANNOTATION: hashlib.sha256(token.encode()).hexdigest()}}}
+
+
+def _authorized_claim(module, mode):
+    claim = _claim(mode)
+    claim["metadata"].update(_claim_for_token(module, "s3cret")["metadata"])
+    return claim
 
 
 def test_authorized_accepts_correct_bearer_token(gw):
@@ -264,10 +294,8 @@ def test_get_user_requires_valid_token(gw):
 
 
 def test_get_user_returns_state_when_authorized(gw):
-    claim = _claim_for_token(gw.module, "s3cret")
-    sandbox = {"metadata": {"name": "hermes-alice-sbx"}, "spec": {},
-               "status": {"conditions": [{"type": "Ready", "status": "True"}]}}
-    claim["status"] = {"sandbox": {"name": "hermes-alice-sbx"}}
+    claim = _authorized_claim(gw.module, "Running")
+    sandbox = _sandbox(true_condition="Ready")
     gw.crd.get_namespaced_custom_object.side_effect = crd_get_side_effect(
         claims={"hermes-alice": claim}, sandboxes={"hermes-alice-sbx": sandbox})
 
@@ -328,6 +356,57 @@ def test_delete_user_unexpected_api_error_propagates(gw):
         gw.client.delete("/users/alice", headers={"Authorization": "Bearer s3cret"})
 
 
+# --- wake-on-connect (proxy) -------------------------------------------------
+
+def _claim_patch(module, mode):
+    """The positional arguments of the patch that sets `mode` on alice's claim."""
+    return (module.GROUP, module.VERSION, "test-ns", "sandboxclaims", "hermes-alice",
+            {"spec": {"operatingMode": mode}})
+
+
+def test_proxy_wakes_a_suspended_agent_through_its_claim(gw, monkeypatch):
+    gw.crd.get_namespaced_custom_object.side_effect = crd_get_side_effect(
+        claims={"hermes-alice": _authorized_claim(gw.module, "Suspended")},
+        sandboxes={"hermes-alice-sbx": _sandbox("Suspended", true_condition="Suspended")})
+    monkeypatch.setattr(gw.module, "wait_ready", lambda user, timeout: None)
+
+    response = gw.client.get("/u/alice/", headers={"Authorization": "Bearer s3cret"})
+
+    assert response.status_code == 503
+    assert response.headers["Retry-After"] == "10"
+    gw.crd.patch_namespaced_custom_object.assert_called_once()
+    assert gw.crd.patch_namespaced_custom_object.call_args.args == _claim_patch(gw.module, "Running")
+
+
+def test_proxy_wakes_an_agent_suspended_during_admission(gw, monkeypatch):
+    # The sweeper suspends the claim after the proxy authorized the request
+    # and before the proxy reserved activity. The Sandbox still looks Ready.
+    claims = iter([_authorized_claim(gw.module, "Running"),
+                   _authorized_claim(gw.module, "Suspended")])
+    sandbox = _sandbox("Running", true_condition="Ready")
+    gw.crd.get_namespaced_custom_object.side_effect = \
+        lambda group, version, namespace, plural, name: \
+        next(claims) if plural == "sandboxclaims" else sandbox
+    monkeypatch.setattr(gw.module, "wait_ready", lambda user, timeout: None)
+
+    response = gw.client.get("/u/alice/", headers={"Authorization": "Bearer s3cret"})
+
+    assert response.status_code == 503
+    gw.crd.patch_namespaced_custom_object.assert_called_once()
+    assert gw.crd.patch_namespaced_custom_object.call_args.args == _claim_patch(gw.module, "Running")
+
+
+def test_proxy_unknown_user_when_claim_deleted_during_admission(gw):
+    claims = iter([_authorized_claim(gw.module, "Running"),
+                   k8s_client.ApiException(status=404)])
+    gw.crd.get_namespaced_custom_object.side_effect = claims
+
+    response = gw.client.get("/u/alice/", headers={"Authorization": "Bearer s3cret"})
+
+    assert response.status_code == 404
+    assert gw.module.in_flight["alice"] == 0
+
+
 # --- idle_sweeper() ----------------------------------------------------------
 
 def _run_one_sweep(gw):
@@ -342,26 +421,20 @@ def _run_one_sweep(gw):
 def test_idle_sweeper_suspends_idle_ready_sandbox(gw):
     sandbox = {"metadata": {"name": "hermes-alice-sbx"}, "spec": {},
                "status": {"conditions": [{"type": "Ready", "status": "True"}]}}
-    claim_item = {"metadata": {"name": "hermes-alice"},
-                  "status": {"sandbox": {"name": "hermes-alice-sbx"}}}
-    gw.crd.list_namespaced_custom_object.return_value = {"items": [claim_item]}
+    gw.crd.list_namespaced_custom_object.return_value = {"items": [_claim()]}
     gw.crd.get_namespaced_custom_object.return_value = sandbox
     gw.module.last_activity["alice"] = time.time() - gw.module.IDLE_TIMEOUT - 10
 
     _run_one_sweep(gw)
 
     gw.crd.patch_namespaced_custom_object.assert_called_once()
-    args = gw.crd.patch_namespaced_custom_object.call_args.args
-    assert args[4] == "hermes-alice-sbx"
-    assert args[5] == {"spec": {"operatingMode": "Suspended"}}
+    assert gw.crd.patch_namespaced_custom_object.call_args.args == _claim_patch(gw.module, "Suspended")
 
 
 def test_idle_sweeper_skips_user_with_in_flight_request(gw):
     sandbox = {"metadata": {"name": "hermes-alice-sbx"}, "spec": {},
                "status": {"conditions": [{"type": "Ready", "status": "True"}]}}
-    claim_item = {"metadata": {"name": "hermes-alice"},
-                  "status": {"sandbox": {"name": "hermes-alice-sbx"}}}
-    gw.crd.list_namespaced_custom_object.return_value = {"items": [claim_item]}
+    gw.crd.list_namespaced_custom_object.return_value = {"items": [_claim()]}
     gw.crd.get_namespaced_custom_object.return_value = sandbox
     gw.module.last_activity["alice"] = time.time() - gw.module.IDLE_TIMEOUT - 10
     gw.module.in_flight["alice"] = 1
@@ -374,9 +447,7 @@ def test_idle_sweeper_skips_user_with_in_flight_request(gw):
 def test_idle_sweeper_skips_recently_active_user(gw):
     sandbox = {"metadata": {"name": "hermes-alice-sbx"}, "spec": {},
                "status": {"conditions": [{"type": "Ready", "status": "True"}]}}
-    claim_item = {"metadata": {"name": "hermes-alice"},
-                  "status": {"sandbox": {"name": "hermes-alice-sbx"}}}
-    gw.crd.list_namespaced_custom_object.return_value = {"items": [claim_item]}
+    gw.crd.list_namespaced_custom_object.return_value = {"items": [_claim()]}
     gw.crd.get_namespaced_custom_object.return_value = sandbox
     gw.module.last_activity["alice"] = time.time()
 
@@ -387,9 +458,7 @@ def test_idle_sweeper_skips_recently_active_user(gw):
 
 def test_idle_sweeper_skips_sandbox_not_ready(gw):
     sandbox = {"metadata": {"name": "hermes-alice-sbx"}, "spec": {}, "status": {"conditions": []}}
-    claim_item = {"metadata": {"name": "hermes-alice"},
-                  "status": {"sandbox": {"name": "hermes-alice-sbx"}}}
-    gw.crd.list_namespaced_custom_object.return_value = {"items": [claim_item]}
+    gw.crd.list_namespaced_custom_object.return_value = {"items": [_claim()]}
     gw.crd.get_namespaced_custom_object.return_value = sandbox
     gw.module.last_activity["alice"] = time.time() - gw.module.IDLE_TIMEOUT - 10
 

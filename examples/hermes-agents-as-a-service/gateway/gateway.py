@@ -130,19 +130,31 @@ def condition(obj, ctype: str) -> bool:
     return False
 
 
-def derive_state(sandbox) -> str:
-    """The state machine a platform shows users (mode x conditions)."""
+def is_suspended(obj) -> bool:
+    return obj["spec"].get("operatingMode", "Running") == "Suspended"
+
+
+def derive_state(claim, sandbox) -> str:
+    """The state machine a platform shows users (mode x conditions).
+
+    The claim holds the wanted mode. The controller copies it to the
+    sandbox a moment later, so until then the sandbox's own mode and
+    conditions describe the previous one.
+    """
     if sandbox is None:
         return "Provisioning"
-    mode = sandbox["spec"].get("operatingMode", "Running")
-    if mode == "Suspended":
+    if is_suspended(claim):
         return "Suspended" if condition(sandbox, "Suspended") else "Suspending"
+    if is_suspended(sandbox):
+        return "Waking"
     return "Ready" if condition(sandbox, "Ready") else "Waking"
 
 
-def set_operating_mode(sandbox_name: str, mode: str):
+def set_operating_mode(claim, mode: str):
+    """Set the mode on the claim: the controller copies it to the sandbox and
+    overwrites a mode set there directly."""
     crd.patch_namespaced_custom_object(
-        CORE_GROUP, VERSION, NAMESPACE, "sandboxes", sandbox_name,
+        GROUP, VERSION, NAMESPACE, "sandboxclaims", claim["metadata"]["name"],
         {"spec": {"operatingMode": mode}})
 
 
@@ -151,7 +163,7 @@ def wait_ready(user: str, timeout: int):
     while time.time() < deadline:
         claim = get_claim(user)
         sandbox = sandbox_of(claim) if claim else None
-        if sandbox is not None and derive_state(sandbox) == "Ready":
+        if sandbox is not None and derive_state(claim, sandbox) == "Ready":
             return sandbox
         time.sleep(1)
     return None
@@ -202,7 +214,7 @@ def create_user():
     return jsonify(
         user=user,
         token=token,  # shown once; only the hash is stored
-        state=derive_state(sandbox),
+        state="Ready" if sandbox else "Provisioning",
         sandbox=(sandbox or {}).get("metadata", {}).get("name"),
     ), 201
 
@@ -215,7 +227,7 @@ def get_user(user):
     if not authorized(claim):  # only the token holder may read their state
         return jsonify(error="unauthorized"), 401
     sandbox = sandbox_of(claim)
-    return jsonify(user=user, state=derive_state(sandbox),
+    return jsonify(user=user, state=derive_state(claim, sandbox),
                    sandbox=(sandbox or {}).get("metadata", {}).get("name"))
 
 
@@ -257,13 +269,18 @@ def proxy(user, path):
     last_activity[user] = time.time()
     streaming = False
     try:
+        # Read the claim again now that the sweeper can't suspend it: the
+        # sweeper may have done so since the read above.
+        claim = get_claim(user)
+        if claim is None:
+            return jsonify(error="unknown user"), 404
         sandbox = sandbox_of(claim)
         if sandbox is None:
             return jsonify(error="sandbox not provisioned yet"), 503
-        if derive_state(sandbox) != "Ready":
+        if derive_state(claim, sandbox) != "Ready":
             # Wake-on-connect: flip the mode (safe in ANY state, including
             # mid-suspension) and HOLD the request until Ready.
-            set_operating_mode(sandbox["metadata"]["name"], "Running")
+            set_operating_mode(claim, "Running")
             sandbox = wait_ready(user, WAKE_TIMEOUT)
             if sandbox is None:
                 return jsonify(error="agent is waking up, retry shortly"), \
@@ -328,13 +345,13 @@ def idle_sweeper():
                     sandbox = sandbox_of(c)
                 except client.ApiException:
                     continue
-                if sandbox is None or derive_state(sandbox) != "Ready":
+                if sandbox is None or derive_state(c, sandbox) != "Ready":
                     continue
                 # Check-and-suspend atomically with proxy admission (which
                 # increments in_flight under this same lock): a request
                 # admitted after this check can no longer be suspended
                 # mid-flight. One that loses the race instead finds the
-                # sandbox Suspending and takes the wake-on-connect path.
+                # claim Suspended and takes the wake-on-connect path.
                 with flight_lock:
                     if in_flight.get(user, 0) > 0:
                         continue  # requests in flight => the user is active
@@ -344,8 +361,7 @@ def idle_sweeper():
                         continue
                     print(f"suspending {user} (idle {int(idle)}s)",
                           flush=True)
-                    set_operating_mode(sandbox["metadata"]["name"],
-                                       "Suspended")
+                    set_operating_mode(c, "Suspended")
         except Exception as e:
             # A transient API error must not kill this daemon thread — that
             # would silently stop idle suspension for good.

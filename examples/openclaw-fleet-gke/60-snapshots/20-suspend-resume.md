@@ -7,8 +7,10 @@ and so does the per-sandbox Service (stable DNS across the cycle). No GKE
 Pod Snapshots involved — this works on any cluster. For memory-intact
 hibernation, see [30-snapshot-hibernate.md](30-snapshot-hibernate.md).
 
-`spec.operatingMode` is the dial: it declares intent (`Running` vs
-`Suspended`); observed state is reported by conditions. `Suspended=True`
+The claim's `spec.operatingMode` is the dial: it declares intent (`Running` vs
+`Suspended`). The controller copies it to the Sandbox, and overwrites a mode
+set on the Sandbox directly. Observed state is reported by the Sandbox's
+conditions: `Suspended=True`
 (reason `PodTerminated`) once the pod is gone; `Ready` flips back to `True`
 only when the recreated pod is Running with an IP.
 
@@ -21,7 +23,7 @@ name):
 EMP=alice
 SB=$(kubectl -n openclaw-fleet get sandboxclaim "oc-$EMP" -o jsonpath='{.status.sandbox.name}')
 
-kubectl -n openclaw-fleet patch sandbox "$SB" --type merge \
+kubectl -n openclaw-fleet patch sandboxclaim "oc-$EMP" --type merge \
     -p '{"spec":{"operatingMode":"Suspended"}}'
 kubectl -n openclaw-fleet wait --for=delete "pod/$SB" --timeout=120s
 ```
@@ -55,7 +57,7 @@ on the node in the steady state):
 
 ```sh
 START=$(date +%s)
-kubectl -n openclaw-fleet patch sandbox "$SB" --type merge \
+kubectl -n openclaw-fleet patch sandboxclaim "oc-$EMP" --type merge \
     -p '{"spec":{"operatingMode":"Running"}}'
 kubectl -n openclaw-fleet wait sandbox "$SB" --for=condition=Ready --timeout=180s
 echo "wake-up duration: $(( $(date +%s) - START ))s"

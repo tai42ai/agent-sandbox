@@ -11,7 +11,7 @@
 # memory image.
 #
 # Restore is automatic and "latest Ready wins" within the group: when a
-# suspended Sandbox is flipped back to operatingMode: Running, the recreated
+# suspended SandboxClaim is flipped back to operatingMode: Running, the recreated
 # pod matches this policy and restores from the newest Ready snapshot in its
 # per-sandbox group. No restore-side object is needed.
 #

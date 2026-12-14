@@ -129,18 +129,28 @@ def condition(obj, ctype: str) -> bool:
     return False
 
 
-def derive_state(sandbox) -> str:
+def is_suspended(obj) -> bool:
+    return obj["spec"].get("operatingMode", "Running") == "Suspended"
+
+
+def derive_state(claim, sandbox) -> str:
+    """The claim holds the wanted mode. The controller copies it to the
+    sandbox a moment later, so until then the sandbox's own mode and
+    conditions describe the previous one."""
     if sandbox is None:
         return "Provisioning"
-    mode = sandbox["spec"].get("operatingMode", "Running")
-    if mode == "Suspended":
+    if is_suspended(claim):
         return "Suspended" if condition(sandbox, "Suspended") else "Suspending"
+    if is_suspended(sandbox):
+        return "Waking"
     return "Ready" if condition(sandbox, "Ready") else "Waking"
 
 
-def set_operating_mode(sandbox_name: str, mode: str):
+def set_operating_mode(claim, mode: str):
+    """Set the mode on the claim: the controller copies it to the sandbox and
+    overwrites a mode set there directly."""
     crd.patch_namespaced_custom_object(
-        CORE_GROUP, VERSION, NAMESPACE, "sandboxes", sandbox_name,
+        GROUP, VERSION, NAMESPACE, "sandboxclaims", claim["metadata"]["name"],
         {"spec": {"operatingMode": mode}})
 
 
@@ -481,7 +491,7 @@ def get_employee(employee):
     if not authorized(claim):
         return jsonify(error="unauthorized"), 401
     sandbox = sandbox_of(claim)
-    return jsonify(employee=employee, state=derive_state(sandbox),
+    return jsonify(employee=employee, state=derive_state(claim, sandbox),
                    sandbox=(sandbox or {}).get("metadata", {}).get("name"),
                    path=f"/router/{NAMESPACE}/{claim_name(employee)}/{OPENCLAW_PORT}/")
 
@@ -498,7 +508,7 @@ def suspend_employee(employee):
         return jsonify(error="no sandbox"), 409
     t0 = time.monotonic()
     unbind_workspace(employee)  # MUST precede the teardown trigger
-    set_operating_mode(sandbox["metadata"]["name"], "Suspended")
+    set_operating_mode(claim, "Suspended")
     if not wait_pod_gone(employee, WAKE_TIMEOUT):
         return jsonify(error="pod did not terminate"), 504
     return jsonify(employee=employee, state="Suspended",
@@ -518,7 +528,7 @@ def wake_employee(employee):
         return jsonify(error="no sandbox"), 409
     t0 = time.monotonic()
     wall0 = time.time()
-    set_operating_mode(sandbox["metadata"]["name"], "Running")
+    set_operating_mode(claim, "Running")
     # The resumed pod is a NEW pod: it spin-waits again, so the workspace
     # must be re-bound before OpenClaw restarts from persisted state.
     deadline = time.time() + WAKE_TIMEOUT
@@ -609,15 +619,14 @@ def idle_sweeper():
             for c in claims:
                 employee = c["metadata"]["name"].removeprefix("oc-")
                 sandbox = sandbox_of(c)
-                if sandbox is None or derive_state(sandbox) != "Ready":
+                if sandbox is None or derive_state(c, sandbox) != "Ready":
                     continue
                 idle = time.time() - last_activity.setdefault(
                     employee, time.time())
                 if idle >= IDLE_TIMEOUT:
                     print(f"suspending {employee} (idle {int(idle)}s)",
                           flush=True)
-                    set_operating_mode(sandbox["metadata"]["name"],
-                                       "Suspended")
+                    set_operating_mode(c, "Suspended")
         except Exception as e:  # noqa: BLE001 - keep the daemon thread alive
             print(f"sweeper: transient error, retrying: {e}", flush=True)
 

@@ -31,7 +31,7 @@ What it demonstrates, feature by feature:
 | `SandboxWarmPool` | Signup latency is pre-paid: image pull, PVC provision, agent boot all happen before any user exists |
 | `SandboxClaim` + `warmPoolRef` | "Signup" = create a ~10-line claim; adoption is a label flip, Ready in ~2s |
 | `additionalPodMetadata` | The one warm-compatible per-claim customization (user label on the pod) |
-| `Sandbox.spec.operatingMode` | Suspend = delete only the pod (PVC + Service survive); resume = recreate pod, reattach the same PVC |
+| `SandboxClaim.spec.operatingMode` | Suspend = delete only the pod (PVC + Service survive); resume = recreate pod, reattach the same PVC |
 | Cascade delete | Deleting the claim garbage-collects sandbox **and** PVC — account deletion in one call |
 
 The economics this pattern buys (measured in the full platform, on GKE):
@@ -44,10 +44,12 @@ return-after-absence.
 
 - A Kubernetes cluster with a default StorageClass (kind and GKE both work
   as-is). Nodes must be **amd64** (the Hermes image is amd64-only).
-- agent-sandbox with extensions installed:
+- agent-sandbox with extensions installed, at a version whose `SandboxClaim`
+  has `spec.operatingMode` (check with
+  `kubectl explain sandboxclaim.spec.operatingMode`):
 
 ```sh
-VERSION=v0.5.3
+VERSION=vX.Y.Z
 kubectl apply -f https://github.com/kubernetes-sigs/agent-sandbox/releases/download/${VERSION}/sandbox-with-extensions.yaml
 kubectl -n agent-sandbox-system rollout status deployment --timeout=180s
 ```
@@ -150,11 +152,13 @@ kubectl -n hermes-demo exec "$POD" -- sh -c 'echo "remember me" > /opt/data/mark
 ## 4. Suspend: the cost dial
 
 In the full platform an idle sweeper does this automatically after ~15s of
-inactivity; here we flip the dial by hand:
+inactivity; here we flip the dial by hand. Set the mode on the claim: the
+controller copies it to the sandbox, and overwrites a mode set on the sandbox
+directly.
 
 ```sh
 kill "$PF_PID" 2>/dev/null || true  # stop the port-forward
-kubectl -n hermes-demo patch sandbox "$SB" --type merge -p '{"spec":{"operatingMode":"Suspended"}}'
+kubectl -n hermes-demo patch sandboxclaim hermes-alice --type merge -p '{"spec":{"operatingMode":"Suspended"}}'
 kubectl -n hermes-demo wait --for=delete "pod/$POD" --timeout=120s
 ```
 
@@ -174,7 +178,7 @@ cost reduction lives.
 ## 5. Resume: the user comes back
 
 ```sh
-kubectl -n hermes-demo patch sandbox "$SB" --type merge -p '{"spec":{"operatingMode":"Running"}}'
+kubectl -n hermes-demo patch sandboxclaim hermes-alice --type merge -p '{"spec":{"operatingMode":"Running"}}'
 kubectl -n hermes-demo wait sandbox "$SB" --for=condition=Ready --timeout=180s
 ```
 
@@ -196,7 +200,7 @@ skills all persist.
 
 Deriving a user-facing state from the API (as the platform's gateway does):
 
-| `spec.operatingMode` | Conditions | User-facing state |
+| Claim's `spec.operatingMode` | Sandbox's conditions | User-facing state |
 |---|---|---|
 | Running | `Ready=True` | Ready |
 | Running | not Ready | Waking (or Provisioning) |

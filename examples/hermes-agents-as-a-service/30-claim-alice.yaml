@@ -6,7 +6,7 @@
 #     Disallowed policies reject them outright — see 40-claim-rejected.yaml).
 #   - No spec.lifecycle: every claim-expiry path deletes the Sandbox, which
 #     garbage-collects the user's PVC — their entire memory. Cost saving
-#     comes exclusively from Sandbox.spec.operatingMode instead.
+#     comes exclusively from this claim's spec.operatingMode instead.
 #   - additionalPodMetadata is the one warm-compatible per-claim
 #     customization. Label keys must use the sandbox.users.io domain under
 #     default controller flags.

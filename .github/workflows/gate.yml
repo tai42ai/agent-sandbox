@@ -24,11 +24,6 @@ jobs:
         with:
           fetch-depth: 0 # The Python packages under test take their version from the tags.
 
-      # setuptools-scm fails on a tag whose suffix is no Python version, such as
-      # v1.2.3-example.1; without those tags it reads the plain release below.
-      - name: Drop suffixed tags from the checkout
-        run: git tag --list 'v*-*' | xargs --no-run-if-empty git tag --delete
-
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod

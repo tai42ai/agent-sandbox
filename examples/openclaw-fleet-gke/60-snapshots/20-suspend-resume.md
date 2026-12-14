@@ -85,9 +85,9 @@ kubectl -n openclaw-fleet exec "$SB" -- cat /workspace/.openclaw/marker.txt   # 
 - **It is safe to call wake while suspension is still in progress** — the
   portal waits for the old pod to go before it asks for a new one. A platform
   that wakes on connect holds the user's first request during this window.
-- The controller does not currently remove the `Suspended` condition on
-  resume, so a stale `Suspended` entry may linger; treat `Ready` as the
-  authoritative signal, not the mere presence of `Suspended`.
+- The `Suspended` condition stays on the sandbox after a resume, with status
+  `False` and reason `NotSuspended`; read its status, not its presence, and
+  treat `Ready` as the signal that the sandbox can be used.
 - If the Tier 2 snapshot policy ([10-policy.yaml](10-policy.yaml)) is
   installed and a Ready snapshot exists for this sandbox, the recreated pod
   will restore from it — that is Tier 2 behavior. To measure a pure Tier 1

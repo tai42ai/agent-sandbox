@@ -97,11 +97,19 @@ OLM and kubebuilder scaffolding that are **not** overwritten by `copy-k8s-config
 
 ### Releasing a new operator version
 
-From `olm/`, after syncing manifests and ensuring the controller image you want is published, set the release version and controller image, generate the OLM bundle, then build and push the bundle image:
+The bundle names two images, the controller and the sandbox router. Build both from this repository and push them to your registry. Run this command from the root of the repository, with the release version as the tag:
+
+```sh
+./dev/tools/push-images --image-prefix=<registry>/ --image-tag=v0.4.6 \
+  --images agent-sandbox-controller sandbox-router-go
+```
+
+Then, from `olm/`, after syncing manifests, set the release version and the two images, generate the OLM bundle, and build and push the bundle image:
 
 ```sh
 export VERSION=0.4.6
-export IMG=<registry>/agent-sandbox-controller:v${VERSION}   # built from this repository
+export IMG=<registry>/agent-sandbox-controller:v${VERSION}
+export ROUTER_IMG=<registry>/sandbox-router-go:v${VERSION}
 export IMAGE_TAG_BASE=quay.io/you/agent-sandbox-operator   # required for bundle-build; or set BUNDLE_IMG instead
 
 make bundle
@@ -109,17 +117,18 @@ make bundle-build
 make bundle-push
 ```
 
-Always set `IMG`. Its default, which the committed bundle also names, is the image that `kubernetes-sigs/agent-sandbox` publishes. [Deploying to cluster](../docs/development.md#deploying-to-cluster) says what is missing with that image and the CRDs of this repository.
+Always set `IMG` and `ROUTER_IMG`. Their defaults are the images that `kubernetes-sigs/agent-sandbox` publishes, and they exist only for the versions that it released. [Deploying to cluster](../docs/development.md#deploying-to-cluster) says what is missing with its controller image and the CRDs of this repository.
 
-`make bundle` refreshes `config/` from `../k8s`, stamps the CSV with `VERSION`, and sets the related image to `IMG`. Set `IMAGE_TAG_BASE` to your OCI registry prefix before `bundle-build` / `bundle-push`; `BUNDLE_IMG` is then `${IMAGE_TAG_BASE}-bundle:v${VERSION}`. Override the full tag with `BUNDLE_IMG` if needed (e.g. `make bundle-push BUNDLE_IMG=quay.io/you/agent-sandbox-operator-bundle:v0.4.6`). You need registry credentials and a container runtime (`docker` or `podman`) for `bundle-build` / `bundle-push`.
+`make bundle` refreshes `config/` from `../k8s`, stamps the CSV with `VERSION`, and sets the controller image to `IMG` and the router image to `ROUTER_IMG`. Set `IMAGE_TAG_BASE` to your OCI registry prefix before `bundle-build` / `bundle-push`; `BUNDLE_IMG` is then `${IMAGE_TAG_BASE}-bundle:v${VERSION}`. Override the full tag with `BUNDLE_IMG` if needed (e.g. `make bundle-push BUNDLE_IMG=quay.io/you/agent-sandbox-operator-bundle:v0.4.6`). You need registry credentials and a container runtime (`docker` or `podman`) for `bundle-build` / `bundle-push`.
 
 ### Testing a bundle locally
 
-Log in to a Kubernetes cluster that can run OLM (for example OpenShift, or a kind cluster with OLM installed). From `olm/`:
+Log in to a Kubernetes cluster that can run OLM (for example OpenShift, or a kind cluster with OLM installed). Push the controller and router images as in [Releasing a new operator version](#releasing-a-new-operator-version). Then, from `olm/`:
 
 ```sh
 export VERSION=0.4.6
-export IMG=<registry>/agent-sandbox-controller:v${VERSION}   # built from this repository
+export IMG=<registry>/agent-sandbox-controller:v${VERSION}
+export ROUTER_IMG=<registry>/sandbox-router-go:v${VERSION}
 export IMAGE_TAG_BASE=your-registry/agent-sandbox-operator   # required for bundle-build
 export BUNDLE_IMG=${IMAGE_TAG_BASE}-bundle:v${VERSION}         # or set BUNDLE_IMG directly
 
@@ -129,7 +138,7 @@ make bundle-build
 operator-sdk run bundle ${BUNDLE_IMG}
 ```
 
-`operator-sdk run bundle` installs the bundle into the cluster’s OLM namespace so you can subscribe and verify the operator before publishing. Use the same `VERSION`, `IMG`, and `BUNDLE_IMG` you intend to ship.
+`operator-sdk run bundle` installs the bundle into the cluster’s OLM namespace so you can subscribe and verify the operator before publishing. Use the same `VERSION`, `IMG`, `ROUTER_IMG`, and `BUNDLE_IMG` you intend to ship.
 
 ## Contributing
 Please read our [Contributing Guidelines](../CONTRIBUTING.md) for our full code review and PR policies.

@@ -595,8 +595,14 @@ func (r *SandboxClaimReconciler) reconcileActive(ctx context.Context, claim *ext
 	}
 	if sandbox != nil {
 		logger.V(4).Info("Fast path: sandbox found or adopted, propagating metadata", "claim", claim.Name)
+		// A suspend comes first, so that a failed NetworkPolicy write does not keep the Pod running.
+		if isSuspended(claim.Spec.OperatingMode) && !isSuspended(sandbox.Spec.OperatingMode) {
+			if err := r.suspendSandbox(ctx, claim, sandbox); err != nil {
+				return sandbox, err
+			}
+		}
 		// The claim's NetworkPolicy must be in place before a resume creates a Pod.
-		if err := r.suspendAndReconcileNetworkPolicy(ctx, claim, sandbox); err != nil {
+		if err := r.reconcileNetworkPolicy(ctx, claim, sandbox.Name); err != nil {
 			return sandbox, err
 		}
 		resuming := isSuspended(sandbox.Spec.OperatingMode) && !isSuspended(claim.Spec.OperatingMode)
@@ -700,19 +706,15 @@ func (r *SandboxClaimReconciler) reconcileActive(ctx context.Context, claim *ext
 	return r.createSandbox(ctx, claim, template)
 }
 
-// suspendAndReconcileNetworkPolicy suspends the Sandbox if the claim asks for it, and reconciles the claim's
-// NetworkPolicy. Neither write waits for the success of the other.
-func (r *SandboxClaimReconciler) suspendAndReconcileNetworkPolicy(ctx context.Context, claim *extensionsv1beta1.SandboxClaim, sandbox *v1beta1.Sandbox) error {
-	var suspendErr error
-	if isSuspended(claim.Spec.OperatingMode) && !isSuspended(sandbox.Spec.OperatingMode) {
-		log.FromContext(ctx).Info("Suspending sandbox", "claim", claim.Name, "sandbox", sandbox.Name)
-		patch := client.MergeFrom(sandbox.DeepCopy())
-		sandbox.Spec.OperatingMode = v1beta1.SandboxOperatingModeSuspended
-		if err := r.Patch(ctx, sandbox, patch); err != nil {
-			suspendErr = fmt.Errorf("failed to suspend sandbox %q: %w", sandbox.Name, err)
-		}
+// suspendSandbox sets the Sandbox to Suspended. The Sandbox controller then ends its Pod.
+func (r *SandboxClaimReconciler) suspendSandbox(ctx context.Context, claim *extensionsv1beta1.SandboxClaim, sandbox *v1beta1.Sandbox) error {
+	log.FromContext(ctx).Info("Suspending sandbox", "claim", claim.Name, "sandbox", sandbox.Name)
+	patch := client.MergeFrom(sandbox.DeepCopy())
+	sandbox.Spec.OperatingMode = v1beta1.SandboxOperatingModeSuspended
+	if err := r.Patch(ctx, sandbox, patch); err != nil {
+		return fmt.Errorf("failed to suspend sandbox %q: %w", sandbox.Name, err)
 	}
-	return combineReconcileErrors(r.reconcileNetworkPolicy(ctx, claim, sandbox.Name), suspendErr)
+	return nil
 }
 
 // prepareResume sets the Sandbox to Running with the Pod spec that a new Sandbox of the claim would get.
@@ -732,22 +734,6 @@ func (r *SandboxClaimReconciler) prepareResume(ctx context.Context, claim *exten
 
 func isSuspended(mode v1beta1.SandboxOperatingMode) bool {
 	return mode == v1beta1.SandboxOperatingModeSuspended
-}
-
-// combineReconcileErrors returns one error for two failures of the same pass. Only one of them stays in the error
-// chain, and the other is added as text. shouldSuppressError finds a suppressed error anywhere in a chain, so a
-// chain with both would also stop the retry that the other failure needs.
-func combineReconcileErrors(first, second error) error {
-	if first == nil {
-		return second
-	}
-	if second == nil {
-		return first
-	}
-	if shouldSuppressError(first) && !shouldSuppressError(second) {
-		first, second = second, first
-	}
-	return fmt.Errorf("%w; %s", first, second.Error())
 }
 
 // reconcileExpired ensures the Sandbox is deleted for Retained claims.

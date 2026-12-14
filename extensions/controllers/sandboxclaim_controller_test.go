@@ -10008,7 +10008,7 @@ func TestSandboxClaimAdoptionReconcilesNetworkPolicy(t *testing.T) {
 	}
 }
 
-// TestSandboxClaimSuspendFails covers a failed suspend, alone and together with a failure that is not retried by itself.
+// TestSandboxClaimSuspendFails covers a suspend that fails once. The retry suspends the Sandbox and reconciles the policy.
 func TestSandboxClaimSuspendFails(t *testing.T) {
 	errPatch := errors.New("patch failed")
 	for _, invalid := range []bool{false, true} {
@@ -10033,14 +10033,17 @@ func TestSandboxClaimSuspendFails(t *testing.T) {
 			ready := getTestClaimCondition(t, baseClient, sandboxv1beta1.SandboxConditionReady)
 			require.Equal(t, sandboxv1beta1.SandboxReasonReconcilerError, ready.Reason)
 			require.Contains(t, ready.Message, errPatch.Error())
-			if invalid {
-				require.Contains(t, ready.Message, errInvalidPolicy.Error())
-			} else {
-				require.NotNil(t, getNetworkPolicy(t, baseClient, networkPolicySandbox), "a failed suspend must not block the policy")
-			}
 
 			require.NoError(t, reconcileTestClaim(context.Background(), t, apiClient))
 			require.Equal(t, sandboxv1beta1.SandboxOperatingModeSuspended, getTestSandboxes(t, baseClient)[networkPolicySandbox])
+			policy := getNetworkPolicy(t, baseClient, networkPolicySandbox)
+			if invalid {
+				require.Equal(t, "NetworkPolicyError", getTestClaimCondition(t, baseClient, sandboxv1beta1.SandboxConditionReady).Reason)
+				require.Nil(t, policy)
+				return
+			}
+			require.NotNil(t, policy, "the retry must write the policy")
+			require.Equal(t, egressTo(claimEgressCIDR), policy.Spec.Egress)
 		})
 	}
 }
@@ -10315,31 +10318,4 @@ func TestSandboxClaimFirstReconcileSetsSuspendedCondition(t *testing.T) {
 			require.Equal(t, metav1.ConditionUnknown, suspended.Status)
 		})
 	}
-}
-
-func TestCombineReconcileErrors(t *testing.T) {
-	retried, otherRetried := errors.New("retried"), errors.New("other retried")
-	suppressed := fmt.Errorf("%w: bad rule", ErrNetworkPolicyInvalid)
-	testCases := []struct {
-		name          string
-		first, second error
-		wantIs        error
-		wantMessage   string
-	}{
-		{name: "first only", first: suppressed, wantIs: suppressed, wantMessage: "invalid network policy: bad rule"},
-		{name: "second only", second: retried, wantIs: retried, wantMessage: "retried"},
-		{name: "both retried", first: retried, second: otherRetried, wantIs: retried, wantMessage: "retried; other retried"},
-		{name: "first suppressed", first: suppressed, second: retried, wantIs: retried, wantMessage: "retried; invalid network policy: bad rule"},
-		{name: "second suppressed", first: retried, second: suppressed, wantIs: retried, wantMessage: "retried; invalid network policy: bad rule"},
-		{name: "both suppressed", first: suppressed, second: ErrInvalidMetadata, wantIs: suppressed, wantMessage: "invalid network policy: bad rule; invalid additionalPodMetadata"},
-	}
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			got := combineReconcileErrors(tc.first, tc.second)
-			require.ErrorIs(t, got, tc.wantIs)
-			require.EqualError(t, got, tc.wantMessage)
-			require.Equal(t, shouldSuppressError(tc.wantIs), shouldSuppressError(got))
-		})
-	}
-	require.NoError(t, combineReconcileErrors(nil, nil))
 }

@@ -171,6 +171,7 @@ process itself starts only after an employee's workspace is bound.
 ### 3. Portal + router + gateway
 
 ```sh
+REPO=us-central1-docker.pkg.dev/<project>/fleet   # a registry path that you can push to
 docker build -t $REPO/fleet-portal:demo 40-fleet-portal/ && docker push $REPO/fleet-portal:demo
 sed "s|image: fleet-portal:demo|image: $REPO/fleet-portal:demo|" 40-fleet-portal/portal.yaml | kubectl apply -f -
 kubectl apply -f 50-router/10-router.yaml -f 50-router/20-gateway.yaml
@@ -197,9 +198,17 @@ curl -X POST http://$GW/employees -H 'Content-Type: application/json' -d '{
 ```json
 {
   "employee": "alice",
+  "token": "<shown-once>",
   "path": "/router/openclaw-fleet/oc-alice/18789/",
   "timings": {"adopted_ms": ..., "bound_ms": ..., "app_ready_ms": ..., "total_ms": ...}
 }
+```
+
+`token` is alice's bearer token. The portal stores only its hash and never
+shows the token again, so keep it. The sleep, wake and delete calls need it:
+
+```sh
+TOKEN=<token from the response>
 ```
 
 `adopted_ms` is the warm-pool claim — the sub-second number. `total_ms` is
@@ -211,11 +220,18 @@ gateway origin to `controlUi.allowedOrigins` in
 
 ### 5. Sleep, wake, update, delete
 
+The image rollout rebuilds every employee, so it needs the fleet-admin token
+instead of an employee's token. The comment above `ADMIN_TOKEN_SHA256` in
+[`portal.yaml`](40-fleet-portal/portal.yaml) shows how to create the token and
+its Secret. The portal reads the Secret only when it starts, so restart it
+afterwards with
+`kubectl -n openclaw-fleet rollout restart deployment/fleet-portal`.
+
 ```sh
 curl -X POST http://$GW/employees/alice/suspend -H "Authorization: Bearer $TOKEN"
 curl -X POST http://$GW/employees/alice/wake    -H "Authorization: Bearer $TOKEN"   # reports wake_ms
 # fleet-wide image rollout after editing 20-openclaw-template.yaml:
-PORTAL_URL=http://$GW ADMIN_TOKEN=... RATE=1 ./70-rolling-update.sh
+PORTAL_URL=http://$GW ADMIN_TOKEN=<fleet-admin token> RATE=1 ./70-rolling-update.sh
 curl -X DELETE "http://$GW/employees/alice?purge=true" -H "Authorization: Bearer $TOKEN"
 ```
 

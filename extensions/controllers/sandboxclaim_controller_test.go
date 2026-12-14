@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1195,10 +1196,10 @@ func TestSandboxClaimReconcile(t *testing.T) {
 			if err := client.Get(context.Background(), req.NamespacedName, &updatedClaim); err != nil {
 				t.Fatalf("get sandbox claim: (%v)", err)
 			}
-			if len(updatedClaim.Status.Conditions) != 1 {
-				t.Fatalf("expected 1 condition, got %d", len(updatedClaim.Status.Conditions))
+			if len(updatedClaim.Status.Conditions) != 2 {
+				t.Fatalf("expected the Ready and Suspended conditions, got %v", updatedClaim.Status.Conditions)
 			}
-			condition := updatedClaim.Status.Conditions[0]
+			condition := *meta.FindStatusCondition(updatedClaim.Status.Conditions, string(sandboxv1beta1.SandboxConditionReady))
 			if tc.expectedCondition.Reason == "ReconcilerError" || tc.expectedCondition.Reason == "InvalidMetadata" {
 				if condition.Reason != tc.expectedCondition.Reason {
 					t.Errorf("expected condition reason %q, got %q", tc.expectedCondition.Reason, condition.Reason)
@@ -10140,50 +10141,142 @@ func TestSandboxClaimSuspendNeedsNoTemplate(t *testing.T) {
 
 func TestSandboxClaimMirrorsSuspendedCondition(t *testing.T) {
 	suspendedType := string(sandboxv1beta1.SandboxConditionSuspended)
+	mirrored := []metav1.Condition{{Type: suspendedType, Status: metav1.ConditionTrue, Reason: sandboxv1beta1.SandboxReasonSuspendedPodTerminated, ObservedGeneration: 2}}
 	testCases := []struct {
-		name       string
-		onClaim    []metav1.Condition
-		sandbox    *sandboxv1beta1.Sandbox
-		wantStatus metav1.ConditionStatus
-		wantReason string
+		name           string
+		onClaim        []metav1.Condition
+		sandbox        *sandboxv1beta1.Sandbox
+		err            error
+		wantStatus     metav1.ConditionStatus
+		wantReason     string
+		wantGeneration int64
 	}{
 		{
-			name: "Sandbox reports the condition",
-			sandbox: &sandboxv1beta1.Sandbox{Status: sandboxv1beta1.SandboxStatus{Conditions: []metav1.Condition{
-				{Type: suspendedType, Status: metav1.ConditionTrue, Reason: sandboxv1beta1.SandboxReasonSuspendedPodTerminated, ObservedGeneration: 2},
-			}}},
-			wantStatus: metav1.ConditionTrue,
-			wantReason: sandboxv1beta1.SandboxReasonSuspendedPodTerminated,
+			name:           "Sandbox reports the condition",
+			sandbox:        &sandboxv1beta1.Sandbox{Status: sandboxv1beta1.SandboxStatus{Conditions: slices.Clone(mirrored)}},
+			wantStatus:     metav1.ConditionTrue,
+			wantReason:     sandboxv1beta1.SandboxReasonSuspendedPodTerminated,
+			wantGeneration: 7,
 		},
 		{
-			name:    "Sandbox has not reported it yet",
-			sandbox: &sandboxv1beta1.Sandbox{},
+			name:           "Sandbox has not reported it yet",
+			sandbox:        &sandboxv1beta1.Sandbox{},
+			wantStatus:     metav1.ConditionUnknown,
+			wantReason:     "SandboxStateUnknown",
+			wantGeneration: 7,
 		},
 		{
-			name:       "Sandbox is gone",
-			onClaim:    []metav1.Condition{{Type: suspendedType, Status: metav1.ConditionTrue, Reason: sandboxv1beta1.SandboxReasonSuspendedPodTerminated, ObservedGeneration: 2}},
-			wantStatus: metav1.ConditionUnknown,
-			wantReason: "SandboxStateUnknown",
+			name:           "Sandbox is gone",
+			onClaim:        mirrored,
+			wantStatus:     metav1.ConditionUnknown,
+			wantReason:     "SandboxStateUnknown",
+			wantGeneration: 7,
+		},
+		{
+			name:           "Sandbox belongs to another owner",
+			onClaim:        mirrored,
+			err:            ErrSandboxNotOwned,
+			wantStatus:     metav1.ConditionUnknown,
+			wantReason:     "SandboxStateUnknown",
+			wantGeneration: 7,
+		},
+		{
+			name:           "Sandbox is gone and a new one cannot be created",
+			onClaim:        mirrored,
+			err:            ErrWarmPoolNotFound,
+			wantStatus:     metav1.ConditionUnknown,
+			wantReason:     "SandboxStateUnknown",
+			wantGeneration: 7,
+		},
+		{
+			name:           "reconcile fails before it reads the Sandbox",
+			onClaim:        mirrored,
+			err:            &unresolvedSandboxError{ErrInvalidMetadata},
+			wantStatus:     metav1.ConditionTrue,
+			wantReason:     sandboxv1beta1.SandboxReasonSuspendedPodTerminated,
+			wantGeneration: 2,
+		},
+		{
+			name:           "first reconcile fails before it reads the Sandbox",
+			err:            &unresolvedSandboxError{ErrInvalidMetadata},
+			wantStatus:     metav1.ConditionUnknown,
+			wantReason:     "SandboxStateUnknown",
+			wantGeneration: 7,
 		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			claim := newNetworkPolicyClaim(nil)
-			claim.Status.Conditions = tc.onClaim
-			(&SandboxClaimReconciler{}).computeAndSetStatus(claim, tc.sandbox, nil, false)
+			claim.Status.Conditions = slices.Clone(tc.onClaim)
+			(&SandboxClaimReconciler{}).computeAndSetStatus(claim, tc.sandbox, tc.err, false)
 
 			got := meta.FindStatusCondition(claim.Status.Conditions, suspendedType)
-			if tc.wantStatus == "" {
-				require.Nil(t, got)
-				return
-			}
 			require.NotNil(t, got)
 			require.Equal(t, tc.wantStatus, got.Status)
 			require.Equal(t, tc.wantReason, got.Reason)
-			require.Equal(t, claim.Generation, got.ObservedGeneration)
-			if tc.sandbox != nil {
+			require.Equal(t, tc.wantGeneration, got.ObservedGeneration)
+			if tc.sandbox != nil && len(tc.sandbox.Status.Conditions) > 0 {
 				require.Equal(t, int64(2), tc.sandbox.Status.Conditions[0].ObservedGeneration, "the Sandbox's condition must not change")
 			}
+		})
+	}
+}
+
+// TestSandboxClaimKeepsSuspendedConditionOnFailedReconcile covers the failures that stop a reconcile before it reads
+// the Sandbox, which still reports that it is suspended.
+func TestSandboxClaimKeepsSuspendedConditionOnFailedReconcile(t *testing.T) {
+	errRead := errors.New("read failed")
+	for _, failure := range []string{"invalid metadata", "Sandbox read fails"} {
+		t.Run(failure, func(t *testing.T) {
+			baseClient := newOperatingModeFixture(sandboxv1beta1.SandboxOperatingModeSuspended, sandboxv1beta1.SandboxOperatingModeSuspended, nil).build(t)
+			require.NoError(t, reconcileTestClaim(context.Background(), t, baseClient))
+			before := getTestClaimCondition(t, baseClient, sandboxv1beta1.SandboxConditionSuspended)
+			require.NotNil(t, before)
+			require.Equal(t, metav1.ConditionTrue, before.Status)
+
+			if failure == "invalid metadata" {
+				claim := &extensionsv1beta1.SandboxClaim{}
+				require.NoError(t, baseClient.Get(context.Background(), types.NamespacedName{Name: "claim", Namespace: "default"}, claim))
+				claim.Spec.AdditionalPodMetadata.Labels = map[string]string{"kubernetes.io/bad": "x"}
+				require.NoError(t, baseClient.Update(context.Background(), claim))
+				require.NoError(t, reconcileTestClaim(context.Background(), t, baseClient))
+				require.Equal(t, "InvalidMetadata", getTestClaimCondition(t, baseClient, sandboxv1beta1.SandboxConditionReady).Reason)
+			} else {
+				require.ErrorIs(t, reconcileTestClaim(context.Background(), t, interceptor.NewClient(baseClient, interceptor.Funcs{
+					Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+						if _, ok := obj.(*sandboxv1beta1.Sandbox); ok {
+							return errRead
+						}
+						return c.Get(ctx, key, obj, opts...)
+					},
+				})), errRead)
+			}
+			require.Equal(t, before, getTestClaimCondition(t, baseClient, sandboxv1beta1.SandboxConditionSuspended))
+		})
+	}
+}
+
+func TestSandboxClaimForgetsSuspendedConditionOfDeletedSandbox(t *testing.T) {
+	fixture := newOperatingModeFixture(sandboxv1beta1.SandboxOperatingModeSuspended, sandboxv1beta1.SandboxOperatingModeSuspended, nil)
+	baseClient := fixture.build(t)
+	require.NoError(t, reconcileTestClaim(context.Background(), t, baseClient))
+	require.Equal(t, metav1.ConditionTrue, getTestClaimCondition(t, baseClient, sandboxv1beta1.SandboxConditionSuspended).Status)
+
+	require.NoError(t, baseClient.Delete(context.Background(), fixture.sandbox))
+	require.NoError(t, baseClient.Delete(context.Background(), fixture.template))
+	require.NoError(t, reconcileTestClaim(context.Background(), t, baseClient))
+	require.Equal(t, "TemplateNotFound", getTestClaimCondition(t, baseClient, sandboxv1beta1.SandboxConditionReady).Reason)
+	require.Equal(t, metav1.ConditionUnknown, getTestClaimCondition(t, baseClient, sandboxv1beta1.SandboxConditionSuspended).Status)
+}
+
+func TestSandboxClaimFirstReconcileSetsSuspendedCondition(t *testing.T) {
+	for _, mode := range []sandboxv1beta1.SandboxOperatingMode{sandboxv1beta1.SandboxOperatingModeRunning, sandboxv1beta1.SandboxOperatingModeSuspended} {
+		t.Run(string(mode), func(t *testing.T) {
+			baseClient := newOperatingModeFixture(mode, "", nil).build(t)
+			require.NoError(t, reconcileTestClaim(context.Background(), t, baseClient))
+			suspended := getTestClaimCondition(t, baseClient, sandboxv1beta1.SandboxConditionSuspended)
+			require.NotNil(t, suspended)
+			require.Equal(t, metav1.ConditionUnknown, suspended.Status)
 		})
 	}
 }

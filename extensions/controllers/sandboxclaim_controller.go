@@ -584,14 +584,14 @@ func (r *SandboxClaimReconciler) reconcileActive(ctx context.Context, claim *ext
 
 	// Upfront validation of additional metadata to skip unnecessary processing
 	if err := r.validateAdditionalPodMetadata(&claim.Spec.AdditionalPodMetadata); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrInvalidMetadata, err)
+		return nil, &unresolvedSandboxError{fmt.Errorf("%w: %w", ErrInvalidMetadata, err)}
 	}
 
 	// Fast path: try to find existing or adopt from warm pool before template lookup.
 	sandbox, err := r.getOrCreateSandbox(ctx, claim, nil)
 	logger.V(4).Info("getOrCreateSandbox result", "sandboxFound", sandbox != nil, "err", err, "claim", claim.Name)
 	if err != nil {
-		return nil, err
+		return nil, &unresolvedSandboxError{err}
 	}
 	if sandbox != nil {
 		logger.V(4).Info("Fast path: sandbox found or adopted, propagating metadata", "claim", claim.Name)
@@ -787,7 +787,7 @@ func (r *SandboxClaimReconciler) reconcileExpired(ctx context.Context, claim *ex
 		if k8errors.IsNotFound(err) {
 			return nil, nil // Sandbox is gone, life is good.
 		}
-		return nil, err
+		return nil, &unresolvedSandboxError{err}
 	}
 
 	// Verify ownership before delete action
@@ -1190,7 +1190,7 @@ func (r *SandboxClaimReconciler) computeAndSetStatus(claim *extensionsv1beta1.Sa
 	readyCondition := r.computeReadyCondition(claim, sandbox, err, isClaimExpired)
 	meta.SetStatusCondition(&claim.Status.Conditions, readyCondition)
 	r.syncFinishedCondition(claim, sandbox, isClaimExpired)
-	syncSuspendedCondition(claim, sandbox)
+	syncSuspendedCondition(claim, sandbox, err)
 
 	if sandbox != nil {
 		claim.Status.SandboxStatus.Name = sandbox.Name
@@ -1226,8 +1226,17 @@ func (r *SandboxClaimReconciler) syncFinishedCondition(claim *extensionsv1beta1.
 	}
 }
 
-// syncSuspendedCondition mirrors the Sandbox's Suspended condition to the claim.
-func syncSuspendedCondition(claim *extensionsv1beta1.SandboxClaim, sandbox *v1beta1.Sandbox) {
+// unresolvedSandboxError wraps the error of a reconcile that failed before it could tell which Sandbox the claim has.
+// Such a reconcile says nothing about the state of that Sandbox.
+type unresolvedSandboxError struct{ err error }
+
+func (e *unresolvedSandboxError) Error() string { return e.err.Error() }
+
+func (e *unresolvedSandboxError) Unwrap() error { return e.err }
+
+// syncSuspendedCondition mirrors the Sandbox's Suspended condition to the claim. The claim always has the condition,
+// and its status is Unknown while no Sandbox reports one.
+func syncSuspendedCondition(claim *extensionsv1beta1.SandboxClaim, sandbox *v1beta1.Sandbox, reconcileErr error) {
 	conditionType := string(v1beta1.SandboxConditionSuspended)
 	var observed *metav1.Condition
 	if sandbox != nil {
@@ -1240,16 +1249,17 @@ func syncSuspendedCondition(claim *extensionsv1beta1.SandboxClaim, sandbox *v1be
 		meta.SetStatusCondition(&claim.Status.Conditions, condition)
 		return
 	}
-	// Nothing confirms the state that an earlier pass mirrored.
-	if meta.FindStatusCondition(claim.Status.Conditions, conditionType) != nil {
-		meta.SetStatusCondition(&claim.Status.Conditions, metav1.Condition{
-			Type:               conditionType,
-			Status:             metav1.ConditionUnknown,
-			Reason:             "SandboxStateUnknown",
-			Message:            "No Sandbox reports whether it is suspended",
-			ObservedGeneration: claim.Generation,
-		})
+	if _, unresolved := errors.AsType[*unresolvedSandboxError](reconcileErr); unresolved &&
+		meta.FindStatusCondition(claim.Status.Conditions, conditionType) != nil {
+		return
 	}
+	meta.SetStatusCondition(&claim.Status.Conditions, metav1.Condition{
+		Type:               conditionType,
+		Status:             metav1.ConditionUnknown,
+		Reason:             "SandboxStateUnknown",
+		Message:            "It is not known whether the claim's Sandbox is suspended",
+		ObservedGeneration: claim.Generation,
+	})
 }
 
 // ensureClaimIdentityLabels sets SandboxIDLabel (= claim.UID) on the given label map,

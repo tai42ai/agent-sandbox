@@ -52,6 +52,7 @@ TLS. A real fleet manager adds a durable job queue, rate-limited bulk
 operations and audit logging on exactly this resource model.
 """
 
+import functools
 import hashlib
 import hmac
 import json
@@ -93,6 +94,26 @@ core = client.CoreV1Api()
 
 app = Flask(__name__)
 last_activity: dict[str, float] = {}
+pod_locks: dict[str, threading.Lock] = {}
+
+
+def pod_lock(employee: str) -> threading.Lock:
+    """The lock to hold while creating, binding or tearing down the
+    employee's pod.
+
+    Without it, a wake could bind the workspace between the unbind and the
+    teardown of a concurrent suspend, and the teardown would wipe it."""
+    return pod_locks.setdefault(employee, threading.Lock())
+
+
+def holds_pod_lock(handler):
+    """Run a request handler, its read of the claim included, under the
+    employee's pod lock."""
+    @functools.wraps(handler)
+    def locked(employee):
+        with pod_lock(employee):
+            return handler(employee)
+    return locked
 
 
 def claim_name(employee: str) -> str:
@@ -226,6 +247,11 @@ def unbind_workspace(employee: str):
         daemon_bind(pod, employee, action="unbind", retries=3)
     except Exception as e:  # noqa: BLE001 - already-unmounted is fine
         print(f"unbind {employee}: {e}", flush=True)
+
+
+def start_suspend(employee: str, claim):
+    unbind_workspace(employee)  # MUST precede the teardown trigger
+    set_operating_mode(claim, "Suspended")
 
 
 def wait_pod_gone(employee: str, timeout: int) -> bool:
@@ -465,15 +491,16 @@ def create_employee():
     if get_claim(employee) is not None:
         return jsonify(error="employee exists"), 409
     token = secrets.token_urlsafe(32)
-    try:
-        claim, timings = provision(employee, {
-            TOKEN_ANNOTATION: hashlib.sha256(token.encode()).hexdigest()},
-            config=config)
-    except client.ApiException as e:
-        if e.status == 409:  # lost a concurrent-signup race
-            return jsonify(error="employee exists"), 409
-        raise
-    last_activity[employee] = time.time()
+    with pod_lock(employee):
+        try:
+            claim, timings = provision(employee, {
+                TOKEN_ANNOTATION: hashlib.sha256(token.encode()).hexdigest()},
+                config=config)
+        except client.ApiException as e:
+            if e.status == 409:  # lost a concurrent-signup race
+                return jsonify(error="employee exists"), 409
+            raise
+        last_activity[employee] = time.time()
     return jsonify(
         employee=employee,
         token=token,  # shown once; only the hash is stored
@@ -497,6 +524,7 @@ def get_employee(employee):
 
 
 @app.post("/employees/<employee>/suspend")
+@holds_pod_lock
 def suspend_employee(employee):
     claim = get_claim(employee)
     if claim is None:
@@ -507,8 +535,7 @@ def suspend_employee(employee):
     if sandbox is None:
         return jsonify(error="no sandbox"), 409
     t0 = time.monotonic()
-    unbind_workspace(employee)  # MUST precede the teardown trigger
-    set_operating_mode(claim, "Suspended")
+    start_suspend(employee, claim)
     if not wait_pod_gone(employee, WAKE_TIMEOUT):
         return jsonify(error="pod did not terminate"), 504
     return jsonify(employee=employee, state="Suspended",
@@ -517,6 +544,7 @@ def suspend_employee(employee):
 
 
 @app.post("/employees/<employee>/wake")
+@holds_pod_lock
 def wake_employee(employee):
     claim = get_claim(employee)
     if claim is None:
@@ -527,6 +555,10 @@ def wake_employee(employee):
     if sandbox is None:
         return jsonify(error="no sandbox"), 409
     t0 = time.monotonic()
+    # The idle sweeper does not wait for the pod that it suspends. That pod
+    # has lost its workspace, so let it go before asking for a new one.
+    if is_suspended(claim) and not wait_pod_gone(employee, WAKE_TIMEOUT):
+        return jsonify(error="suspended pod did not terminate"), 504
     wall0 = time.time()
     set_operating_mode(claim, "Running")
     # The resumed pod is a NEW pod: it spin-waits again, so the workspace
@@ -549,6 +581,7 @@ def wake_employee(employee):
 
 
 @app.post("/employees/<employee>/rebuild")
+@holds_pod_lock
 def rebuild_employee(employee):
     """Rolling-update primitive: swap the employee onto a fresh warm spare
     (which carries the CURRENT template image/resources). Downtime is the
@@ -579,6 +612,7 @@ def rebuild_employee(employee):
 
 
 @app.delete("/employees/<employee>")
+@holds_pod_lock
 def delete_employee(employee):
     claim = get_claim(employee)
     if claim is None:
@@ -606,6 +640,19 @@ def delete_employee(employee):
                    note="claim deleted; sandbox, pod and Service cascade")
 
 
+def suspend_if_idle(employee: str):
+    """Suspend the employee's sandbox if it is Ready and idle. The caller
+    holds the employee's pod lock."""
+    claim = get_claim(employee)
+    sandbox = sandbox_of(claim) if claim else None
+    if sandbox is None or derive_state(claim, sandbox) != "Ready":
+        return
+    idle = time.time() - last_activity.setdefault(employee, time.time())
+    if idle >= IDLE_TIMEOUT:
+        print(f"suspending {employee} (idle {int(idle)}s)", flush=True)
+        start_suspend(employee, claim)
+
+
 def idle_sweeper():
     """Optional: suspend sandboxes idle for IDLE_TIMEOUT seconds (the cost
     dial for 8h/12h/24h runtime profiles, test-checklist item 7). Off by
@@ -618,15 +665,13 @@ def idle_sweeper():
                 GROUP, VERSION, NAMESPACE, "sandboxclaims")["items"]
             for c in claims:
                 employee = c["metadata"]["name"].removeprefix("oc-")
-                sandbox = sandbox_of(c)
-                if sandbox is None or derive_state(c, sandbox) != "Ready":
-                    continue
-                idle = time.time() - last_activity.setdefault(
-                    employee, time.time())
-                if idle >= IDLE_TIMEOUT:
-                    print(f"suspending {employee} (idle {int(idle)}s)",
-                          flush=True)
-                    set_operating_mode(c, "Suspended")
+                lock = pod_lock(employee)
+                if not lock.acquire(blocking=False):
+                    continue  # a request is changing the pod: not idle
+                try:
+                    suspend_if_idle(employee)
+                finally:
+                    lock.release()
         except Exception as e:  # noqa: BLE001 - keep the daemon thread alive
             print(f"sweeper: transient error, retrying: {e}", flush=True)
 

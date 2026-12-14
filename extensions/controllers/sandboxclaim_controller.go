@@ -619,25 +619,10 @@ func (r *SandboxClaimReconciler) reconcileActive(ctx context.Context, claim *ext
 			// Check if metadata needs update
 			var mergedMeta v1beta1.PodMetadata
 			template.Spec.PodTemplate.ObjectMeta.DeepCopyInto(&mergedMeta)
-
-			// Preserve system-injected labels
-			if mergedMeta.Labels == nil {
-				mergedMeta.Labels = make(map[string]string)
-			}
-			templateHash := SandboxTemplateRefHash(template.Name)
-			mergedMeta.Labels[extensionsv1beta1.SandboxIDLabel] = string(claim.UID)
-			mergedMeta.Labels[sandboxTemplateRefHash] = templateHash
-			// Sync the created-by label to the Pod template. If the claim does not have it,
-			// we remove it to ensure consistency with cold starts and prevent stale label values.
-			if val, ok := claim.Labels[v1beta1.CreatedByLabel]; ok && val != "" {
-				mergedMeta.Labels[v1beta1.CreatedByLabel] = val
-			} else {
-				delete(mergedMeta.Labels, v1beta1.CreatedByLabel)
-			}
-
-			if err := r.mergePodMetadata(&mergedMeta, &claim.Spec.AdditionalPodMetadata); err != nil {
+			if err := r.applyClaimToPodMetadata(claim, template, &mergedMeta); err != nil {
 				return sandbox, err
 			}
+			templateHash := SandboxTemplateRefHash(template.Name)
 
 			needsUpdate := !equality.Semantic.DeepEqual(&mergedMeta, &sandbox.Spec.PodTemplate.ObjectMeta)
 			if sandbox.Labels[sandboxTemplateRefHash] != templateHash {
@@ -730,13 +715,13 @@ func (r *SandboxClaimReconciler) suspendAndReconcileNetworkPolicy(ctx context.Co
 	return combineReconcileErrors(r.reconcileNetworkPolicy(ctx, claim, sandbox.Name), suspendErr)
 }
 
-// prepareResume sets the Sandbox to Running with the Pod template that a new Sandbox of the claim would get.
+// prepareResume sets the Sandbox to Running with the Pod spec that a new Sandbox of the claim would get.
 func (r *SandboxClaimReconciler) prepareResume(ctx context.Context, claim *extensionsv1beta1.SandboxClaim, template *extensionsv1beta1.SandboxTemplate, sandbox *v1beta1.Sandbox) error {
-	podTemplate := template.Spec.PodTemplate.DeepCopy()
-	if err := r.applyClaimToPodTemplate(ctx, claim, template, podTemplate); err != nil {
+	podSpec := template.Spec.PodTemplate.Spec.DeepCopy()
+	if err := r.applyClaimToPodSpec(ctx, claim, template, podSpec); err != nil {
 		return err
 	}
-	sandbox.Spec.PodTemplate = *podTemplate
+	sandbox.Spec.PodTemplate.Spec = *podSpec
 	sandbox.Spec.OperatingMode = v1beta1.SandboxOperatingModeRunning
 	if sandbox.Annotations == nil {
 		sandbox.Annotations = make(map[string]string)
@@ -2068,16 +2053,16 @@ func (r *SandboxClaimReconciler) injectEnvs(logger logr.Logger, container *corev
 	return nil
 }
 
-// applyClaimToPodTemplate turns a copy of the template's Pod template into the one that the claim's Sandbox runs.
-func (r *SandboxClaimReconciler) applyClaimToPodTemplate(ctx context.Context, claim *extensionsv1beta1.SandboxClaim, template *extensionsv1beta1.SandboxTemplate, podTemplate *v1beta1.PodTemplate) error {
+// applyClaimToPodMetadata turns a copy of the template's Pod metadata into the metadata of the claim's Pod.
+func (r *SandboxClaimReconciler) applyClaimToPodMetadata(claim *extensionsv1beta1.SandboxClaim, template *extensionsv1beta1.SandboxTemplate, podMetadata *v1beta1.PodMetadata) error {
+	podMetadata.Labels = ensureClaimIdentityLabels(podMetadata.Labels, claim)
+	podMetadata.Labels[sandboxTemplateRefHash] = SandboxTemplateRefHash(template.Name)
+	return r.mergePodMetadata(podMetadata, &claim.Spec.AdditionalPodMetadata)
+}
+
+// applyClaimToPodSpec turns a copy of the template's Pod spec into the spec of the claim's Pod.
+func (r *SandboxClaimReconciler) applyClaimToPodSpec(ctx context.Context, claim *extensionsv1beta1.SandboxClaim, template *extensionsv1beta1.SandboxTemplate, podSpec *corev1.PodSpec) error {
 	logger := log.FromContext(ctx)
-
-	podTemplate.ObjectMeta.Labels = ensureClaimIdentityLabels(podTemplate.ObjectMeta.Labels, claim)
-	podTemplate.ObjectMeta.Labels[sandboxTemplateRefHash] = SandboxTemplateRefHash(template.Name)
-
-	if err := r.mergePodMetadata(&podTemplate.ObjectMeta, &claim.Spec.AdditionalPodMetadata); err != nil {
-		return err
-	}
 
 	// Inject environment variables from the SandboxClaim
 	if len(claim.Spec.Env) > 0 {
@@ -2100,10 +2085,10 @@ func (r *SandboxClaimReconciler) applyClaimToPodTemplate(ctx context.Context, cl
 
 		// Validate that all targeted containers exist.
 		allContainerNames := make(map[string]struct{})
-		for _, c := range podTemplate.Spec.InitContainers {
+		for _, c := range podSpec.InitContainers {
 			allContainerNames[c.Name] = struct{}{}
 		}
-		for _, c := range podTemplate.Spec.Containers {
+		for _, c := range podSpec.Containers {
 			allContainerNames[c.Name] = struct{}{}
 		}
 		for containerName := range envsByContainer {
@@ -2120,8 +2105,8 @@ func (r *SandboxClaimReconciler) applyClaimToPodTemplate(ctx context.Context, cl
 		}
 
 		// Inject into init containers
-		for i := range podTemplate.Spec.InitContainers {
-			container := &podTemplate.Spec.InitContainers[i]
+		for i := range podSpec.InitContainers {
+			container := &podSpec.InitContainers[i]
 			if envs, ok := envsByContainer[container.Name]; ok {
 				if err := r.injectEnvs(logger, container, envs, template.Spec.EnvVarsInjectionPolicy, claim.Name); err != nil {
 					return err
@@ -2130,8 +2115,8 @@ func (r *SandboxClaimReconciler) applyClaimToPodTemplate(ctx context.Context, cl
 		}
 
 		// Inject into regular containers
-		for i := range podTemplate.Spec.Containers {
-			container := &podTemplate.Spec.Containers[i]
+		for i := range podSpec.Containers {
+			container := &podSpec.Containers[i]
 			var envsToInject []extensionsv1beta1.EnvVar
 			if envs, ok := envsByContainer[container.Name]; ok {
 				envsToInject = append(envsToInject, envs...)
@@ -2148,7 +2133,7 @@ func (r *SandboxClaimReconciler) applyClaimToPodTemplate(ctx context.Context, cl
 	}
 
 	// Apply secure defaults to the sandbox pod spec
-	ApplySandboxSecureDefaults(template, &podTemplate.Spec)
+	ApplySandboxSecureDefaults(template, podSpec)
 	return nil
 }
 
@@ -2213,7 +2198,10 @@ func (r *SandboxClaimReconciler) createSandbox(ctx context.Context, claim *exten
 	sandbox.Labels[v1beta1.SandboxLaunchTypeLabel] = v1beta1.SandboxLaunchTypeCold
 	sandbox.Labels[sandboxTemplateRefHash] = templateHash
 
-	if err := r.applyClaimToPodTemplate(ctx, claim, template, &sandbox.Spec.PodTemplate); err != nil {
+	if err := r.applyClaimToPodMetadata(claim, template, &sandbox.Spec.PodTemplate.ObjectMeta); err != nil {
+		return nil, err
+	}
+	if err := r.applyClaimToPodSpec(ctx, claim, template, &sandbox.Spec.PodTemplate.Spec); err != nil {
 		return nil, err
 	}
 

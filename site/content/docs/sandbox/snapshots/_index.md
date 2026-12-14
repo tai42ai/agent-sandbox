@@ -20,11 +20,11 @@ This guide requires a GKE Autopilot cluster with a gVisor node pool. See [GKE Cl
 - The [Agent Sandbox Controller]({{< ref "/docs/getting_started/overview" >}}) with extensions, installed as [Install the controller](#install-the-controller) describes.
 - The [Sandbox Router](https://github.com/kubernetes-sigs/agent-sandbox/blob/main/clients/python/agentic-sandbox-client/sandbox-router/README.md) deployed in your cluster.
 - A `SandboxWarmPool` named `simple-sandbox-pool` applied to your cluster. See the [Python Runtime Sandbox]({{< ref "/docs/runtime-templates/python" >}}) guide for setup instructions.
-- The [Python SDK]({{< ref "/docs/python-client" >}}) installed from a checkout of the source repository of this page: `pip install -e clients/python/agentic-sandbox-client`. The prerequisites in `clients/python/agentic-sandbox-client/k8s_agent_sandbox/gke_extensions/snapshots/README.md` say why the package on PyPI is not enough.
+- The [Python SDK]({{< ref "/docs/python-client" >}}) installed from a checkout of the repository this page was built from (see [Install the controller](#install-the-controller)): `pip install -e clients/python/agentic-sandbox-client`. The prerequisites in `clients/python/agentic-sandbox-client/k8s_agent_sandbox/gke_extensions/snapshots/README.md` say why the package on PyPI is not enough.
 
 ### Install the controller
 
-Suspend and resume set `spec.operatingMode` on the `SandboxClaim`, so they need a CRD that has this field and a controller that acts on it. The source repository of this page holds both. In a checkout of it, follow "Deploying to cluster" in `docs/development.md`.
+Suspend and resume set `spec.operatingMode` on the `SandboxClaim`, so they need a CRD that has this field and a controller that acts on it. The repository this page was built from holds both. `kubernetes-sigs/agent-sandbox`, where this site's GitHub links lead, does not have the field. In a checkout of the first, follow "Deploying to cluster" in `docs/development.md`.
 
 ### Suspend & Resume with Snapshots
 

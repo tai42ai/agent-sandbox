@@ -16,17 +16,24 @@ only when the recreated pod is Running with an IP.
 
 ## Suspend
 
+Suspend and wake through the portal, not with a patch of the claim. The portal
+unbinds the workspace before the pod goes away and binds it to the new pod. See
+the teardown rules in the
+[production hardening notes](../README.md#production-hardening-notes) for what
+a suspend without the unbind does to the workspace.
+
 Pick an employee and resolve their claim to its Sandbox (pod name = Sandbox
-name):
+name). `GW` and `TOKEN` are the gateway address and the employee's token from
+the [walkthrough](../README.md#4-provision-employees-and-measure):
 
 ```sh
 EMP=alice
 SB=$(kubectl -n openclaw-fleet get sandboxclaim "oc-$EMP" -o jsonpath='{.status.sandbox.name}')
 
-kubectl -n openclaw-fleet patch sandboxclaim "oc-$EMP" --type merge \
-    -p '{"spec":{"operatingMode":"Suspended"}}'
-kubectl -n openclaw-fleet wait --for=delete "pod/$SB" --timeout=120s
+curl -X POST "http://$GW/employees/$EMP/suspend" -H "Authorization: Bearer $TOKEN"
 ```
+
+The call returns when the pod is gone.
 
 What suspension actually is — **only the pod is gone**:
 
@@ -40,12 +47,12 @@ kubectl -n openclaw-fleet get sandboxclaim "oc-$EMP" -o jsonpath='{.status.podIP
 # empty — podIPs are cleared whenever the pod is absent
 ```
 
-The Filestore workspace volume stays bound to the Sandbox and reattaches on
+The workspace on Filestore survives, and the portal binds it to the new pod on
 wake — plant a marker first if you want proof:
 
 ```sh
 # before suspending:
-kubectl -n openclaw-fleet exec "$SB" -- sh -c 'echo "remember me" > /workspace/marker.txt'
+kubectl -n openclaw-fleet exec "$SB" -- sh -c 'echo "remember me" > /workspace/.openclaw/marker.txt'
 ```
 
 ## Resume, and time the wake
@@ -56,15 +63,11 @@ scheduling + container-start cycle, not an image pull (the image is already
 on the node in the steady state):
 
 ```sh
-START=$(date +%s)
-kubectl -n openclaw-fleet patch sandboxclaim "oc-$EMP" --type merge \
-    -p '{"spec":{"operatingMode":"Running"}}'
-kubectl -n openclaw-fleet wait sandbox "$SB" --for=condition=Ready --timeout=180s
-echo "wake-up duration: $(( $(date +%s) - START ))s"
+curl -X POST "http://$GW/employees/$EMP/wake" -H "Authorization: Bearer $TOKEN"
 ```
 
-For sub-second resolution, read the condition's own timestamp instead of
-wall-clocking the wait:
+The call returns when OpenClaw answers, and reports the duration as `wake_ms`.
+To see when the pod itself became ready, read the condition's timestamp:
 
 ```sh
 kubectl -n openclaw-fleet get sandbox "$SB" \
@@ -74,13 +77,13 @@ kubectl -n openclaw-fleet get sandbox "$SB" \
 Verify disk state survived the pod's death:
 
 ```sh
-kubectl -n openclaw-fleet exec "$SB" -- cat /workspace/marker.txt   # -> remember me
+kubectl -n openclaw-fleet exec "$SB" -- cat /workspace/.openclaw/marker.txt   # -> remember me
 ```
 
 ## Notes
 
-- **It is safe to flip back to `Running` while suspension is still in
-  progress** — never wait for `Suspended=True` before resuming. A platform
+- **It is safe to call wake while suspension is still in progress** — the
+  portal waits for the old pod to go before it asks for a new one. A platform
   that wakes on connect holds the user's first request during this window.
 - The controller does not currently remove the `Suspended` condition on
   resume, so a stale `Suspended` entry may linger; treat `Ready` as the

@@ -493,11 +493,11 @@ portal, both worth a finalizer in production, as in
    it and wipes the employee's NFS workspace; if it is unbound first, the
    workspace provably survives.
 2. **Pods deleted outside the portal wedge in `Terminating`.** Any path
-   that bypasses the unbind (kubectl delete pod, namespace deletion, node
-   drain) leaves the mount in place and the kubelet cannot clean the
-   volume — recover with a manual daemon `unbind` (or force-delete when
-   discarding the cluster). A finalizer on the claim/sandbox is the
-   production answer.
+   that bypasses the unbind (kubectl delete pod, a direct patch of the
+   claim's `operatingMode`, namespace deletion, node drain) leaves the
+   mount in place and the kubelet cannot clean the volume — recover with a
+   manual daemon `unbind` (or force-delete when discarding the cluster). A
+   finalizer on the claim/sandbox is the production answer.
 
 ## <a name="appendix-alternatives"></a>Appendix: alternatives that do not meet the P0 bar
 

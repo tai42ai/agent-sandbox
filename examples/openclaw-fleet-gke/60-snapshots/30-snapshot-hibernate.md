@@ -72,12 +72,12 @@ the checkpoint uploads — the session is not interrupted yet.)
 
 ## 2. Hibernate: release the resources
 
-Same dial as Tier 1 — **gate this on the snapshot being Ready** (step 1):
+Suspend through the portal, as in
+[Tier 1](20-suspend-resume.md#suspend), which also says where `GW` and `TOKEN`
+come from — **gate this on the snapshot being Ready** (step 1):
 
 ```sh
-kubectl -n openclaw-fleet patch sandboxclaim "oc-$EMP" --type merge \
-    -p '{"spec":{"operatingMode":"Suspended"}}'
-kubectl -n openclaw-fleet wait --for=delete "pod/$SB" --timeout=120s
+curl -X POST "http://$GW/employees/$EMP/suspend" -H "Authorization: Bearer $TOKEN"
 ```
 
 The pod (and its CPU/memory) is gone; the Sandbox object, Service, Filestore
@@ -85,17 +85,14 @@ workspace, and the snapshot in GCS remain.
 
 ## 3. Wake: restore with memory intact
 
-Flip the claim back to `Running`. The recreated pod matches
+Wake through the portal, which sets the claim back to `Running` and binds the
+workspace to the recreated pod. That pod matches
 [10-policy.yaml](10-policy.yaml) and restores from the latest Ready snapshot
 in **its own** per-sandbox group (`agents.x-k8s.io/sandbox-name-hash`) —
 no restore-side object needed:
 
 ```sh
-WAKE_START=$(date +%s)
-kubectl -n openclaw-fleet patch sandboxclaim "oc-$EMP" --type merge \
-    -p '{"spec":{"operatingMode":"Running"}}'
-kubectl -n openclaw-fleet wait sandbox "$SB" --for=condition=Ready --timeout=300s
-echo "wake-up duration: $(( $(date +%s) - WAKE_START ))s"
+curl -X POST "http://$GW/employees/$EMP/wake" -H "Authorization: Bearer $TOKEN"   # reports wake_ms
 ```
 
 Verify it was a restore, not a cold start: any in-memory state the OpenClaw

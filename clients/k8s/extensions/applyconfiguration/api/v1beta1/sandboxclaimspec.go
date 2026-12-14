@@ -17,6 +17,7 @@
 package v1beta1
 
 import (
+	agentsandboxapiv1beta1 "sigs.k8s.io/agent-sandbox/api/v1beta1"
 	apiv1beta1 "sigs.k8s.io/agent-sandbox/clients/k8s/applyconfiguration/api/v1beta1"
 )
 
@@ -45,6 +46,23 @@ type SandboxClaimSpecApplyConfiguration struct {
 	// Each entry must have a unique, non-empty metadata.name.
 	// At most 128 entries: the cap only bounds the CEL cost of the uniqueness rule.
 	VolumeClaimTemplates []apiv1beta1.PersistentVolumeClaimTemplateApplyConfiguration `json:"volumeClaimTemplates,omitempty"`
+	// operatingMode specifies the desired operational state of the claim's Sandbox.
+	// The controller writes this value to the Sandbox's operatingMode and overwrites a value
+	// that another client sets there:
+	// - Running (default): the Sandbox keeps a backing Pod running.
+	// - Suspended: the Sandbox terminates its backing Pod and retains its volumes.
+	// When the mode changes from Suspended to Running, the controller first updates the
+	// Sandbox's podTemplate from the template of the pool that warmPoolRef names, so the
+	// new Pod uses the current template. The Sandbox keeps its volumeClaimTemplates.
+	OperatingMode *agentsandboxapiv1beta1.SandboxOperatingMode `json:"operatingMode,omitempty"`
+	// networkPolicy defines egress rules for this claim's Sandbox Pod only.
+	// If this field is set, the controller maintains one NetworkPolicy that the claim owns
+	// and that selects only this claim's Pod. If this field is omitted, the claim has no
+	// NetworkPolicy of its own.
+	// NetworkPolicies are additive. The Pod can also reach every destination that another
+	// policy allows, such as the SandboxTemplate's network policy.
+	// The controller applies a change to these rules while the Pod runs.
+	NetworkPolicy *SandboxClaimNetworkPolicyApplyConfiguration `json:"networkPolicy,omitempty"`
 }
 
 // SandboxClaimSpecApplyConfiguration constructs a declarative configuration of the SandboxClaimSpec type for use with
@@ -100,5 +118,21 @@ func (b *SandboxClaimSpecApplyConfiguration) WithVolumeClaimTemplates(values ...
 		}
 		b.VolumeClaimTemplates = append(b.VolumeClaimTemplates, *values[i])
 	}
+	return b
+}
+
+// WithOperatingMode sets the OperatingMode field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the OperatingMode field is set to the value of the last call.
+func (b *SandboxClaimSpecApplyConfiguration) WithOperatingMode(value agentsandboxapiv1beta1.SandboxOperatingMode) *SandboxClaimSpecApplyConfiguration {
+	b.OperatingMode = &value
+	return b
+}
+
+// WithNetworkPolicy sets the NetworkPolicy field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the NetworkPolicy field is set to the value of the last call.
+func (b *SandboxClaimSpecApplyConfiguration) WithNetworkPolicy(value *SandboxClaimNetworkPolicyApplyConfiguration) *SandboxClaimSpecApplyConfiguration {
+	b.NetworkPolicy = value
 	return b
 }

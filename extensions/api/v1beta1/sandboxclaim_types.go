@@ -15,6 +15,7 @@
 package v1beta1
 
 import (
+	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	sandboxv1beta1 "sigs.k8s.io/agent-sandbox/api/v1beta1"
@@ -105,6 +106,18 @@ type EnvVar struct {
 	ContainerName string `json:"containerName,omitempty"`
 }
 
+// SandboxClaimNetworkPolicy defines the egress rules that apply to one claim's Sandbox Pod.
+// It excludes 'PodSelector' and 'PolicyTypes' because the controller sets them.
+// It has no ingress rules, and it does not affect the Pod's ingress traffic.
+type SandboxClaimNetworkPolicy struct {
+	// egress is a list of egress rules to be applied to the sandbox.
+	// This policy allows traffic out of the sandbox if the traffic matches at least one rule.
+	// If this list is empty, this policy allows no egress traffic.
+	// +listType=atomic
+	// +optional
+	Egress []networkingv1.NetworkPolicyEgressRule `json:"egress,omitempty"`
+}
+
 // SandboxClaimSpec defines the desired state of Sandbox.
 type SandboxClaimSpec struct {
 	// warmPoolRef targets the specific pre-warmed infrastructure pool to check out from.
@@ -140,6 +153,28 @@ type SandboxClaimSpec struct {
 	// +optional
 	// +listType=atomic
 	VolumeClaimTemplates []sandboxv1beta1.PersistentVolumeClaimTemplate `json:"volumeClaimTemplates,omitempty"`
+
+	// operatingMode specifies the desired operational state of the claim's Sandbox.
+	// The controller writes this value to the Sandbox's operatingMode and overwrites a value
+	// that another client sets there:
+	//   - Running (default): the Sandbox keeps a backing Pod running.
+	//   - Suspended: the Sandbox terminates its backing Pod and retains its volumes.
+	// When the mode changes from Suspended to Running, the controller first updates the
+	// Sandbox's podTemplate from the template of the pool that warmPoolRef names, so the
+	// new Pod uses the current template. The Sandbox keeps its volumeClaimTemplates.
+	// +kubebuilder:default=Running
+	// +optional
+	OperatingMode sandboxv1beta1.SandboxOperatingMode `json:"operatingMode,omitempty"`
+
+	// networkPolicy defines egress rules for this claim's Sandbox Pod only.
+	// If this field is set, the controller maintains one NetworkPolicy that the claim owns
+	// and that selects only this claim's Pod. If this field is omitted, the claim has no
+	// NetworkPolicy of its own.
+	// NetworkPolicies are additive. The Pod can also reach every destination that another
+	// policy allows, such as the SandboxTemplate's network policy.
+	// The controller applies a change to these rules while the Pod runs.
+	// +optional
+	NetworkPolicy *SandboxClaimNetworkPolicy `json:"networkPolicy,omitempty"`
 }
 
 // SandboxClaimStatus defines the observed state of Sandbox.

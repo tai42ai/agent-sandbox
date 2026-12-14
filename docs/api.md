@@ -187,6 +187,7 @@ _Validation:_
 - Enum: [Running Suspended]
 
 _Appears in:_
+- [SandboxClaimSpec](#sandboxclaimspec)
 - [SandboxSpec](#sandboxspec)
 
 | Field | Description |
@@ -384,6 +385,24 @@ SandboxClaim is the Schema for the sandbox Claim API.
 | `status` _[SandboxClaimStatus](#sandboxclaimstatus)_ | status defines the observed state of Sandbox |  | Optional: \{\} <br /> |
 
 
+#### SandboxClaimNetworkPolicy
+
+
+
+SandboxClaimNetworkPolicy defines the egress rules that apply to one claim's Sandbox Pod.
+It excludes 'PodSelector' and 'PolicyTypes' because the controller sets them.
+It has no ingress rules, and it does not affect the Pod's ingress traffic.
+
+
+
+_Appears in:_
+- [SandboxClaimSpec](#sandboxclaimspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `egress` _[NetworkPolicyEgressRule](https://kubernetes.io/docs/reference/generated/kubernetes-api/v/#networkpolicyegressrule-v1-networking) array_ | egress is a list of egress rules to be applied to the sandbox.<br />This policy allows traffic out of the sandbox if the traffic matches at least one rule.<br />If this list is empty, this policy allows no egress traffic. |  | Optional: \{\} <br /> |
+
+
 #### SandboxClaimSpec
 
 
@@ -402,6 +421,8 @@ _Appears in:_
 | `additionalPodMetadata` _[PodMetadata](#podmetadata)_ | additionalPodMetadata defines the labels and annotations to be propagated to the Sandbox Pod.<br />Label keys must carry a domain prefix from the controller's label-domain allowlist<br />(default: sandbox.users.io, including subdomains), configured via the<br />allowed-label-domains key of the optional agent-sandbox-config ConfigMap.<br />Label values are limited to 63 characters and must match Kubernetes label value patterns.<br />Annotations in restricted system domains are rejected, except cluster-autoscaler.kubernetes.io/safe-to-evict. |  | Optional: \{\} <br /> |
 | `env` _[EnvVar](#envvar) array_ | env is a list of environment variables to inject into the sandbox.<br />Please note adding this field means the Sandbox will always be cold-started from the<br />template of the warmpool. |  | Optional: \{\} <br /> |
 | `volumeClaimTemplates` _[PersistentVolumeClaimTemplate](#persistentvolumeclaimtemplate) array_ | volumeClaimTemplates is a list of persistent volume claims to be created for the sandbox.<br />Specifying this field forces a cold start because warm pool pods will not have these volumes.<br />Each entry must have a unique, non-empty metadata.name.<br />At most 128 entries: the cap only bounds the CEL cost of the uniqueness rule. |  | MaxItems: 128 <br />Optional: \{\} <br /> |
+| `operatingMode` _[SandboxOperatingMode](#sandboxoperatingmode)_ | operatingMode specifies the desired operational state of the claim's Sandbox.<br />The controller writes this value to the Sandbox's operatingMode and overwrites a value<br />that another client sets there:<br />  - Running (default): the Sandbox keeps a backing Pod running.<br />  - Suspended: the Sandbox terminates its backing Pod and retains its volumes.<br />When the mode changes from Suspended to Running, the controller first updates the<br />Sandbox's podTemplate from the template of the pool that warmPoolRef names, so the<br />new Pod uses the current template. The Sandbox keeps its volumeClaimTemplates. | Running | Enum: [Running Suspended] <br />Optional: \{\} <br /> |
+| `networkPolicy` _[SandboxClaimNetworkPolicy](#sandboxclaimnetworkpolicy)_ | networkPolicy defines egress rules for this claim's Sandbox Pod only.<br />If this field is set, the controller maintains one NetworkPolicy that the claim owns<br />and that selects only this claim's Pod. If this field is omitted, the claim has no<br />NetworkPolicy of its own.<br />NetworkPolicies are additive. The Pod can also reach every destination that another<br />policy allows, such as the SandboxTemplate's network policy.<br />The controller applies a change to these rules while the Pod runs. |  | Optional: \{\} <br /> |
 
 
 #### SandboxClaimStatus

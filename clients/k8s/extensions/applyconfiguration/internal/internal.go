@@ -2607,6 +2607,15 @@ var schemaYAML = typed.YAMLObject(`types:
       type:
         namedType: io.k8s.sigs.agent-sandbox.extensions.api.v1beta1.SandboxClaimStatus
       default: {}
+- name: io.k8s.sigs.agent-sandbox.extensions.api.v1beta1.SandboxClaimNetworkPolicy
+  map:
+    fields:
+    - name: egress
+      type:
+        list:
+          elementType:
+            namedType: NetworkPolicyEgressRule.v1.networking.api.k8s.io
+          elementRelationship: atomic
 - name: io.k8s.sigs.agent-sandbox.extensions.api.v1beta1.SandboxClaimSpec
   map:
     fields:
@@ -2623,6 +2632,12 @@ var schemaYAML = typed.YAMLObject(`types:
     - name: lifecycle
       type:
         namedType: io.k8s.sigs.agent-sandbox.extensions.api.v1beta1.Lifecycle
+    - name: networkPolicy
+      type:
+        namedType: io.k8s.sigs.agent-sandbox.extensions.api.v1beta1.SandboxClaimNetworkPolicy
+    - name: operatingMode
+      type:
+        scalar: string
     - name: volumeClaimTemplates
       type:
         list:

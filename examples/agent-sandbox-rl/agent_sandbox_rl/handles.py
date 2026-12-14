@@ -27,7 +27,7 @@ from kubernetes.stream import stream
 
 from . import constants
 from . import snapshots as _snap
-from .exceptions import FleetError, SandboxLostError, SnapshotsUnavailable
+from .exceptions import FleetError, SandboxLostError, SnapshotError, SnapshotsUnavailable
 from .sources import Task
 
 logger = logging.getLogger("agent_sandbox_rl.handles")
@@ -576,8 +576,14 @@ class SandboxHandle:
 
   @property
   def is_suspended(self) -> bool:
-    """Whether the SandboxClaim's ``spec.operatingMode`` is ``Suspended``."""
-    return bool(self._snapshot_sandbox().is_suspended())
+    """Whether the SandboxClaim's ``spec.operatingMode`` is ``Suspended``.
+
+    Raises `SnapshotError` when the claim does not exist or cannot be read."""
+    sb = self._snapshot_sandbox()
+    try:
+      return bool(sb.is_suspended())
+    except Exception as e:
+      raise SnapshotError(f"is_suspended failed: {e}") from e
 
   def release(self) -> None:
     """Release this sandbox (delete its claim).

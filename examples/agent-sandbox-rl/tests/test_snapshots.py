@@ -21,6 +21,7 @@ import types
 from unittest.mock import MagicMock
 
 import pytest
+from k8s_agent_sandbox.exceptions import SandboxNotFoundError
 
 from agent_sandbox_rl import (
     ClusterRegistry,
@@ -182,6 +183,15 @@ def test_failure_raises_snapshot_error_with_reason():
   with pytest.raises(SnapshotError, match="suspend failed: PodSnapshotPolicy not found"):
     h.suspend()
   assert not h.is_suspended                      # a failed suspend never reads as parked
+
+
+def test_is_suspended_raises_snapshot_error_when_the_claim_cannot_be_read(monkeypatch):
+  h = _handle()
+  def unreadable():
+    raise SandboxNotFoundError("SandboxClaim 'claim-1' not found")
+  monkeypatch.setattr(h.sandbox, "is_suspended", unreadable)
+  with pytest.raises(SnapshotError, match="is_suspended failed: SandboxClaim 'claim-1' not found"):
+    h.is_suspended  # noqa: B018 — property access is the call under test
 
 
 def test_resume_refreshes_pod_identity_and_drops_session():

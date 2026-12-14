@@ -19,7 +19,11 @@ from kubernetes.client import ApiException
 from pydantic import BaseModel
 
 from k8s_agent_sandbox.constants import PODSNAPSHOT_NAME_ANNOTATION
-from k8s_agent_sandbox.exceptions import SnapshotNotFoundError
+from k8s_agent_sandbox.exceptions import (
+    SandboxError,
+    SandboxNotFoundError,
+    SnapshotNotFoundError,
+)
 from k8s_agent_sandbox.metrics import (
     sandbox_client_resume_latency_ms,
     sandbox_client_restore_latency_ms,
@@ -45,8 +49,6 @@ logger = logging.getLogger(__name__)
 
 OPERATING_MODE_RUNNING = "Running"
 OPERATING_MODE_SUSPENDED = "Suspended"
-
-CLAIM_NAME_NOT_SET = "Cannot use SandboxClaim: claim_name is not set"
 
 
 class SuspendResponse(BaseModel):
@@ -126,49 +128,53 @@ class SandboxWithSnapshotSupport(Sandbox):
             snapshot_uid=snapshot_uid,
         )
 
+    def _require_claim_name(self) -> str:
+        if not self.claim_name:
+            raise SandboxError("Cannot use SandboxClaim: claim_name is not set")
+        return self.claim_name
+
     def is_suspended(self) -> bool:
         """
         Checks if the sandbox is currently suspended by inspecting the SandboxClaim.
         A sandbox is considered suspended if the claim's spec.operatingMode is set to Suspended.
         The controller copies that value to the Sandbox, which can lag behind the claim.
+
+        Raises:
+            SandboxNotFoundError: If the SandboxClaim does not exist.
+            SandboxError: If the SandboxClaim cannot be read.
         """
+        claim_name = self._require_claim_name()
         try:
-            claim_name = self.claim_name
-            if not claim_name:
-                raise RuntimeError(CLAIM_NAME_NOT_SET)
             claim = self.k8s_helper.get_sandbox_claim(claim_name, self.namespace)
-            if claim is None:
-                raise RuntimeError(f"SandboxClaim '{claim_name}' not found")
-            spec_operating_mode = claim.get("spec", {}).get(
-                "operatingMode", OPERATING_MODE_RUNNING
-            )
-            pod_ips = claim.get("status", {}).get("sandbox", {}).get("podIPs")
-
-            is_spec_suspended = spec_operating_mode == OPERATING_MODE_SUSPENDED
-
-            # TODO: Replace this with Suspended status when it's available
-            if is_spec_suspended and pod_ips:
-                logger.info(
-                    f"Sandbox '{self.sandbox_id}' is in the process of suspending (spec.operatingMode='{OPERATING_MODE_SUSPENDED}' but podIPs still present)."
-                )
-            elif not is_spec_suspended and not pod_ips:
-                logger.info(
-                    f"Sandbox '{self.sandbox_id}' is in the process of resuming/starting (spec.operatingMode='{spec_operating_mode}' but no podIPs assigned)."
-                )
-
-            return bool(is_spec_suspended)
         except Exception as e:
-            logger.error(
-                f"Failed to check if Sandbox '{self.sandbox_id}' is suspended: {e}"
+            raise SandboxError(f"Failed to read SandboxClaim '{claim_name}': {e}") from e
+        if claim is None:
+            raise SandboxNotFoundError(
+                f"SandboxClaim '{claim_name}' not found in namespace '{self.namespace}'."
             )
-            return False
+
+        spec_operating_mode = claim.get("spec", {}).get(
+            "operatingMode", OPERATING_MODE_RUNNING
+        )
+        pod_ips = claim.get("status", {}).get("sandbox", {}).get("podIPs")
+
+        is_spec_suspended = spec_operating_mode == OPERATING_MODE_SUSPENDED
+
+        # TODO: Replace this with Suspended status when it's available
+        if is_spec_suspended and pod_ips:
+            logger.info(
+                f"Sandbox '{self.sandbox_id}' is in the process of suspending (spec.operatingMode='{OPERATING_MODE_SUSPENDED}' but podIPs still present)."
+            )
+        elif not is_spec_suspended and not pod_ips:
+            logger.info(
+                f"Sandbox '{self.sandbox_id}' is in the process of resuming/starting (spec.operatingMode='{spec_operating_mode}' but no podIPs assigned)."
+            )
+
+        return bool(is_spec_suspended)
 
     def _patch_claim_spec(self, spec: dict[str, Any]) -> None:
-        claim_name = self.claim_name
-        if not claim_name:
-            raise RuntimeError(CLAIM_NAME_NOT_SET)
         self.k8s_helper.patch_sandbox_claim(
-            claim_name, self.namespace, {"spec": spec}
+            self._require_claim_name(), self.namespace, {"spec": spec}
         )
 
     def _set_operating_mode(self, operating_mode: str) -> None:
@@ -208,16 +214,18 @@ class SandboxWithSnapshotSupport(Sandbox):
         Returns:
             SuspendResponse: An object containing the success status, potential snapshot response, and any error details.
         """
-        if not self.claim_name:
-            logger.error(f"Cannot suspend Sandbox '{self.sandbox_id}': {CLAIM_NAME_NOT_SET}")
+        try:
+            suspended = self.is_suspended()
+        except SandboxError as e:
+            logger.error(f"Cannot suspend Sandbox '{self.sandbox_id}': {e}")
             return SuspendResponse(
                 success=False,
                 snapshot_response=None,
-                error_reason=CLAIM_NAME_NOT_SET,
+                error_reason=str(e),
                 error_code=ERROR_CODE,
             )
 
-        if self.is_suspended():
+        if suspended:
             logger.info(f"Sandbox '{self.sandbox_id}' is already suspended.")
             self._skip_latency_metric = True
             return SuspendResponse(
@@ -427,17 +435,19 @@ class SandboxWithSnapshotSupport(Sandbox):
         Returns:
             ResumeResponse: An object containing the success status, restoration details, and any error information.
         """
-        if not self.claim_name:
-            logger.error(f"Cannot resume Sandbox '{self.sandbox_id}': {CLAIM_NAME_NOT_SET}")
+        try:
+            suspended = self.is_suspended()
+        except SandboxError as e:
+            logger.error(f"Cannot resume Sandbox '{self.sandbox_id}': {e}")
             return ResumeResponse(
                 success=False,
                 restored_from_snapshot=False,
                 snapshot_uid=None,
-                error_reason=CLAIM_NAME_NOT_SET,
+                error_reason=str(e),
                 error_code=ERROR_CODE,
             )
 
-        if not self.is_suspended():
+        if not suspended:
             logger.info(f"Sandbox '{self.sandbox_id}' is already running (not suspended).")
             self._skip_latency_metric = True
             return ResumeResponse(
@@ -514,16 +524,6 @@ class SandboxWithSnapshotSupport(Sandbox):
     @record_latency(sandbox_client_restore_latency_ms)
     def restore(self, snapshot_uid: str, sandbox_ready_timeout: int = 180) -> RestorationResponse:
         """Restores this sandbox from a specific snapshot."""
-        if not self.claim_name:
-            logger.error(f"Cannot restore Sandbox '{self.sandbox_id}': {CLAIM_NAME_NOT_SET}")
-            return RestorationResponse(
-                success=False,
-                restored_from_snapshot=False,
-                snapshot_uid=snapshot_uid,
-                error_reason=CLAIM_NAME_NOT_SET,
-                error_code=ERROR_CODE,
-            )
-
         try:
             self._verify_snapshot_exists(snapshot_uid)
 
@@ -558,7 +558,7 @@ class SandboxWithSnapshotSupport(Sandbox):
             )
             return self._restore_internal(snapshot_uid, sandbox_ready_timeout)
 
-        except SnapshotNotFoundError as e:
+        except SandboxError as e:
             logger.warning(f"Failed to restore Sandbox '{self.sandbox_id}': {e}")
             return RestorationResponse(
                 success=False,

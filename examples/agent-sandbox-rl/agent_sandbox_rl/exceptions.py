@@ -64,7 +64,7 @@ class FleetOvercommitError(FleetError):
 class SnapshotError(FleetError):
   """A snapshot / suspend / resume / restore operation failed: the SDK's GKE
   Pod Snapshot extension reported ``success=False`` (its ``error_reason`` is
-  the message)."""
+  the message), or could not read whether the sandbox is suspended."""
 
 
 class SnapshotsUnavailable(FleetError):

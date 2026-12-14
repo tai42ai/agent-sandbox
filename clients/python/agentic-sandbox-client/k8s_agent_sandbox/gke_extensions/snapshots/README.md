@@ -16,9 +16,9 @@ This class wraps the base `Sandbox` to seamlessly provide snapshot capabilities.
 
 - **Suspend**: Terminates the Pod. It can optionally take a snapshot immediately before suspending (enabled by default).
 - **Resume**: Recreates the pod, automatically restoring its state from the most recent available snapshot.
-- **Is Suspended**: Checks if the sandbox is currently suspended (i.e., the `SandboxClaim`'s `spec.operatingMode` is set to `Suspended`).
+- **Is Suspended**: Checks if the sandbox is currently suspended (i.e., the `SandboxClaim`'s `spec.operatingMode` is set to `Suspended`). It raises `SandboxNotFoundError` if the claim does not exist, and `SandboxError` if the claim cannot be read.
 
-Suspend and Resume set `spec.operatingMode` on the `SandboxClaim`, and the controller copies it to the `Sandbox`. The controller overwrites a mode that you set on the `Sandbox` of a claim.
+Suspend and Resume set `spec.operatingMode` on the `SandboxClaim`, and the controller copies it to the `Sandbox`. The controller overwrites a mode that you set on the `Sandbox` of a claim. Suspend, Resume, and restore return `success=False` with the reason in `error_reason` if the claim does not exist or cannot be read.
 
 > **Note**: A sandbox can only be restored from its own previous snapshots (via the Suspend/Resume lifecycle). A new or different sandbox cannot be restored from the snapshot of another sandbox.
 

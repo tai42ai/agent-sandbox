@@ -29,7 +29,11 @@ from k8s_agent_sandbox.constants import (
     PODSNAPSHOTMANUALTRIGGER_PLURAL,
     SANDBOX_NAME_HASH_LABEL,
 )
-from k8s_agent_sandbox.exceptions import SnapshotNotFoundError
+from k8s_agent_sandbox.exceptions import (
+    SandboxError,
+    SandboxNotFoundError,
+    SnapshotNotFoundError,
+)
 from k8s_agent_sandbox.gke_extensions.snapshots.sandbox_with_snapshot_support import (
     ERROR_CODE,
     INTERNAL_ERROR_CODE,
@@ -1493,27 +1497,51 @@ class TestSandboxWithSnapshotSupport(unittest.TestCase):
         self.mock_k8s_helper.get_sandbox_claim.return_value = {"spec": {}}
         self.assertFalse(self.sandbox.is_suspended())
 
-    def test_is_suspended_claim_not_found(self):
-        self.mock_k8s_helper.get_sandbox_claim.return_value = None
-        with self.assertLogs(level="ERROR") as logs:
-            self.assertFalse(self.sandbox.is_suspended())
-        self.assertIn("SandboxClaim 'test-claim' not found", logs.output[0])
+    def _break_claim_read(self, case):
+        """Makes the claim unusable for is_suspended() and returns the error it should report."""
+        if case == "no claim name":
+            self.sandbox.claim_name = None
+            return SandboxError, "claim_name is not set"
+        if case == "claim not found":
+            self.mock_k8s_helper.get_sandbox_claim.return_value = None
+            return SandboxNotFoundError, "SandboxClaim 'test-claim' not found in namespace 'test-ns'"
+        self.mock_k8s_helper.get_sandbox_claim.side_effect = ApiException(
+            status=403, reason="Forbidden"
+        )
+        return SandboxError, "Failed to read SandboxClaim 'test-claim': (403)"
 
-    def test_operations_without_claim_name(self):
-        """Test every operation that patches the claim fails before any write without a claim name."""
-        self.sandbox.claim_name = None
+    CLAIM_READ_FAILURES = ("no claim name", "claim not found", "claim not readable")
+
+    def test_is_suspended_raises_when_the_claim_cannot_be_read(self):
+        for case in self.CLAIM_READ_FAILURES:
+            with self.subTest(case=case):
+                self.sandbox.claim_name = "test-claim"
+                error, reason = self._break_claim_read(case)
+                with self.assertRaises(error) as context:
+                    self.sandbox.is_suspended()
+                self.assertIs(type(context.exception), error)
+                self.assertIn(reason, str(context.exception))
+
+    def test_operations_fail_when_the_claim_cannot_be_read(self):
+        """Test suspend, resume and restore report the failed read and write nothing."""
         operations = {
             "suspend": self.sandbox.suspend,
             "resume": self.sandbox.resume,
             "restore": lambda: self.sandbox.restore("snap-uid-123"),
         }
-        for name, operation in operations.items():
-            with self.subTest(operation=name):
-                result = operation()
+        for case in self.CLAIM_READ_FAILURES:
+            self.sandbox.claim_name = "test-claim"
+            _, reason = self._break_claim_read(case)
+            for name, operation in operations.items():
+                with self.subTest(case=case, operation=name), patch.object(
+                    self.sandbox, "_verify_snapshot_exists"
+                ):
+                    result = operation()
 
-                self.assertFalse(result.success)
-                self.assertEqual(result.error_code, ERROR_CODE)
-                self.assertIn("claim_name is not set", result.error_reason)
+                    self.assertFalse(result.success)
+                    self.assertEqual(result.error_code, ERROR_CODE)
+                    self.assertIn(reason, result.error_reason)
+                    self.assertNotIn("Unexpected", result.error_reason)
         self.mock_k8s_helper.patch_sandbox_claim.assert_not_called()
         self.mock_k8s_helper.custom_objects_api.create_namespaced_custom_object.assert_not_called()
         self.mock_k8s_helper.custom_objects_api.patch_namespaced_custom_object.assert_not_called()

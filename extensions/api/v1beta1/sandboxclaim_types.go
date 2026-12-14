@@ -173,6 +173,12 @@ type SandboxClaimSpec struct {
 	// NetworkPolicies are additive. The Pod can also reach every destination that another
 	// policy allows, such as the SandboxTemplate's network policy.
 	// The controller applies a change to these rules while the Pod runs.
+	// The NetworkPolicy exists before the controller creates or resumes a Pod for the claim, and
+	// before the claim reports Ready for these rules.
+	// A Sandbox that the claim adopts from a warm pool already has a running Pod. In that case, the
+	// controller creates the NetworkPolicy in the same reconcile that adopts the Sandbox. The
+	// NetworkPolicy selects the Pod once the Pod has the claim's UID label, which the Sandbox
+	// controller adds asynchronously.
 	// +optional
 	NetworkPolicy *SandboxClaimNetworkPolicy `json:"networkPolicy,omitempty"`
 }

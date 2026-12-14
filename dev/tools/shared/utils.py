@@ -22,9 +22,9 @@ import subprocess
 # Where published agent-sandbox images live (see dev/tools/release).
 PUBLISHED_IMAGE_PREFIX = "registry.k8s.io/agent-sandbox/"
 
-# Images that dev/tools/tag-promote-images promotes to registry.k8s.io on
-# release. dev/tools/push-images builds these first.
-IMAGES_TO_PROMOTE = [
+# Images of the project's own components and base runtimes, which
+# dev/tools/push-images builds before the example images.
+IMAGES_BUILT_FIRST = [
     "agent-sandbox-controller",
     "chrome-sandbox",
     "python-runtime-sandbox",

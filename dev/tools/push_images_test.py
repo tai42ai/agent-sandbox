@@ -384,9 +384,9 @@ class RepoImageNamesUniqueTest(unittest.TestCase):
 
 
 class BuildOrderAndFailureTest(unittest.TestCase):
-    """The postsubmit push must not let one failed image block the rest.
+    """A push of all images must not let one failed image block the rest.
 
-    Images promoted on release are built first, and a failed build is
+    The images in IMAGES_BUILT_FIRST are built first, and a failed build is
     reported at the end instead of stopping the run (issue #2192).
     """
 
@@ -429,13 +429,13 @@ class BuildOrderAndFailureTest(unittest.TestCase):
         built = [c.args[1] for c in build_image.call_args_list]
         return built, exit_message
 
-    def test_promoted_images_build_first(self):
+    def test_priority_images_build_first(self):
         built, exit_message = self._run()
         self.assertIsNone(exit_message)
         self.assertEqual(
             built,
             [
-                # IMAGES_TO_PROMOTE order.
+                # IMAGES_BUILT_FIRST order.
                 "agent-sandbox-controller",
                 "chrome-sandbox",
                 "sandbox-router-go",

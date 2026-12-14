@@ -169,22 +169,8 @@ verify-chart-version:
 bump-chart-version:
 	./dev/tools/bump-chart-version
 
-# Location of your local k8s.io repo (can be overridden: make release-promote TAG=v0.1.0 K8S_IO_DIR=../other/k8s.io)
-K8S_IO_DIR ?= ../../kubernetes/k8s.io
-
-# Default remote (can be overridden: make release-publish REMOTE=upstream ...)
-REMOTE_UPSTREAM ?= upstream
-REMOTE_FORK ?= origin
-
 # Gemini model for release notes generation
 GEMINI_MODEL ?= gemini-3.7-flash
-
-# Promote all staging images to registry.k8s.io
-# Usage: make release-promote TAG=vX.Y.Z
-.PHONY: release-promote
-release-promote:
-	@if [ -z "$(TAG)" ]; then echo "TAG is required (e.g., make release-promote TAG=vX.Y.Z)"; exit 1; fi
-	./dev/tools/tag-promote-images --tag=${TAG} --k8s-io-dir=${K8S_IO_DIR} --upstream-remote=${REMOTE_UPSTREAM} --fork-remote=${REMOTE_FORK} $(if $(filter true,$(SKIP_TAGGING)),--skip-tagging) $(if $(filter true,$(ONLY_TAGGING)),--only-tagging)
 
 # Publish a draft release to GitHub
 # Usage: make release-publish TAG=vX.Y.Z GEMINI_MODEL=gemini-3.7-flash
@@ -203,14 +189,6 @@ release-manifests: install-gen-tools
 	go mod tidy
 	PATH="$(CURDIR)/bin:$(PATH)" go generate ./...
 	./dev/tools/release --tag=${TAG}
-
-# Example usage:
-# make release-python-sdk TAG=v0.1.1.post1 (for patch release on PyPI)
-# make release-python-sdk TAG=v0.1.0rc1 (for release candidate on PyPI)
-.PHONY: release-python-sdk
-release-python-sdk:
-	@if [ -z "$(TAG)" ]; then echo "TAG is required (e.g., make release-python-sdk TAG=vX.Y.Z, TAG=vX.Y.ZrcN, or TAG=vX.Y.Z.postN)"; exit 1; fi
-	./dev/tools/release-python --tag=${TAG} --remote=${REMOTE_UPSTREAM}
 
 .PHONY: toc-update
 toc-update:

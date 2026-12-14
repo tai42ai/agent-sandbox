@@ -24,7 +24,7 @@ from shared import utils
 DEFAULT_PLATFORMS = "linux/amd64,linux/arm64"
 
 # Example images whose arm64 pip install under QEMU takes up to 25 minutes.
-# They are not promoted, so they default to amd64 only.
+# No release publishes them, so they default to amd64 only.
 AMD64_ONLY_IMAGES = {"aider-sandbox", "analytics-tool", "langchain"}
 
 
@@ -237,8 +237,8 @@ def main(args):
 def discover_images(args, excluded_dirs):
     """Returns (service_name, context_dir, dockerfile_path) for each image to build.
 
-    Images released by dev/tools/tag-promote-images come first, so a failure in
-    a slow example image later in the run cannot keep them from being pushed.
+    The images in IMAGES_BUILT_FIRST come first, so a failure in a slow example
+    image later in the run cannot keep them from being pushed.
     The rest keep os.walk order.
     """
     images = []
@@ -312,14 +312,14 @@ def discover_images(args, excluded_dirs):
             seen.add(service_name)
             images.append((service_name, context_dir, dockerfile_path))
 
-    def promoted_first(image):
+    def build_priority(image):
         service_name = image[0]
-        if service_name in utils.IMAGES_TO_PROMOTE:
-            return (0, utils.IMAGES_TO_PROMOTE.index(service_name))
+        if service_name in utils.IMAGES_BUILT_FIRST:
+            return (0, utils.IMAGES_BUILT_FIRST.index(service_name))
         return (1, 0)
 
-    # sorted is stable, so non-promoted images keep their walk order.
-    return sorted(images, key=promoted_first)
+    # sorted is stable, so all other images keep their walk order.
+    return sorted(images, key=build_priority)
 
 
 def make_parser():

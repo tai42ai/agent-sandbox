@@ -9776,6 +9776,8 @@ func TestSandboxClaimNetworkPolicyWriteFails(t *testing.T) {
 		{name: "forbidden create on a suspend", fixture: newOperatingModeFixture(suspended, running, claimPolicy), verb: "create", err: errForbidden, wantSandboxes: modes{networkPolicySandbox: suspended}},
 		{name: "forbidden create on a new suspended claim", fixture: newOperatingModeFixture(suspended, "", claimPolicy), verb: "create", err: errForbidden, wantSandboxes: modes{}},
 		{name: "forbidden delete on a resume", fixture: newOperatingModeFixture(running, suspended, nil), former: true, verb: "delete", err: errForbidden, wantSandboxes: modes{networkPolicySandbox: suspended}},
+		{name: "admission-denied create on a new claim", fixture: newOperatingModeFixture(running, "", claimPolicy), verb: "create", err: errAdmissionDenied, wantSandboxes: modes{}},
+		{name: "admission-denied update on a resume", fixture: newOperatingModeFixture(running, suspended, claimPolicy), former: true, verb: "update", err: errAdmissionDenied, wantSandboxes: modes{networkPolicySandbox: suspended}},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {

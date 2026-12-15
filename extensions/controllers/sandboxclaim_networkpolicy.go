@@ -133,10 +133,29 @@ func (r *SandboxClaimReconciler) deleteNetworkPolicy(ctx context.Context, claim 
 // networkPolicyWriteError separates a policy whose content is invalid, which only a change to the claim fixes, from
 // every failure that a retry can clear.
 func networkPolicyWriteError(verb, name string, err error) error {
-	if k8errors.IsInvalid(err) {
+	if isInvalidContent(err) {
 		return fmt.Errorf("%w: %w", ErrNetworkPolicyInvalid, err)
 	}
 	return fmt.Errorf("failed to %s NetworkPolicy %q: %w", verb, name, err)
+}
+
+// isInvalidContent reports whether err is an Invalid answer whose causes all name a field of the object. An admission
+// policy that names no reason also denies with Invalid, its causes naming no field, and is retried like any denial.
+func isInvalidContent(err error) bool {
+	var status k8errors.APIStatus
+	if !k8errors.IsInvalid(err) || !errors.As(err, &status) {
+		return false
+	}
+	details := status.Status().Details
+	if details == nil || len(details.Causes) == 0 {
+		return false
+	}
+	for _, cause := range details.Causes {
+		if cause.Field == "" {
+			return false
+		}
+	}
+	return true
 }
 
 func networkPolicyLabels(claim *extensionsv1beta1.SandboxClaim) map[string]string {

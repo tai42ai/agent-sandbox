@@ -19,6 +19,7 @@ package controllers
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -48,7 +49,18 @@ var (
 	errInvalidPolicy      = k8errors.NewInvalid(
 		schema.GroupKind{Group: networkingv1.GroupName, Kind: "NetworkPolicy"}, networkPolicySandbox,
 		field.ErrorList{field.Invalid(field.NewPath("spec", "egress").Index(0), claimEgressCIDR, "not a valid CIDR")})
+	errAdmissionDenied = newAdmissionPolicyDenial("ValidatingAdmissionPolicy 'egress' with binding 'egress' denied request: not allowed")
 )
+
+// newAdmissionPolicyDenial builds the error that the API server returns when a ValidatingAdmissionPolicy that names
+// no reason denies a write of the policy: a Forbidden error given the reason Invalid, its code and one cause with no field.
+func newAdmissionPolicyDenial(message string) *k8errors.StatusError {
+	err := k8errors.NewForbidden(networkPolicyResource, networkPolicySandbox, errors.New(message))
+	err.ErrStatus.Reason = metav1.StatusReasonInvalid
+	err.ErrStatus.Code = http.StatusUnprocessableEntity
+	err.ErrStatus.Details.Causes = append(err.ErrStatus.Details.Causes, metav1.StatusCause{Message: message})
+	return err
+}
 
 func egressTo(cidr string) []networkingv1.NetworkPolicyEgressRule {
 	return []networkingv1.NetworkPolicyEgressRule{{
@@ -277,9 +289,11 @@ func TestReconcileNetworkPolicyErrors(t *testing.T) {
 		{name: "get fails with the field absent", verb: "get", err: errForbidden, wantErr: errForbidden},
 		{name: "create is invalid", policy: claimPolicy, verb: "create", err: errInvalidPolicy, wantErr: errInvalidPolicy, wantInvalid: true},
 		{name: "create is forbidden", policy: claimPolicy, verb: "create", err: errForbidden, wantErr: errForbidden},
+		{name: "create is denied by an admission policy", policy: claimPolicy, verb: "create", err: errAdmissionDenied, wantErr: errAdmissionDenied},
 		{name: "create is canceled", policy: claimPolicy, verb: "create", err: context.Canceled, wantErr: context.Canceled},
 		{name: "update is invalid", policy: claimPolicy, existing: standing, verb: "update", err: errInvalidPolicy, wantErr: errInvalidPolicy, wantInvalid: true},
 		{name: "update conflicts", policy: claimPolicy, existing: standing, verb: "update", err: errConflict, wantErr: errConflict},
+		{name: "update is denied by an admission policy", policy: claimPolicy, existing: standing, verb: "update", err: errAdmissionDenied, wantErr: errAdmissionDenied},
 		{name: "update is canceled", policy: claimPolicy, existing: standing, verb: "update", err: context.Canceled, wantErr: context.Canceled},
 		{name: "delete fails", existing: standing, verb: "delete", err: errForbidden, wantErr: errForbidden},
 		{name: "delete is canceled", existing: standing, verb: "delete", err: context.Canceled, wantErr: context.Canceled},

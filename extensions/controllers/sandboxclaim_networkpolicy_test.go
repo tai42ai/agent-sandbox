@@ -54,6 +54,8 @@ var (
 	errInvalidPolicy      = k8errors.NewInvalid(
 		schema.GroupKind{Group: networkingv1.GroupName, Kind: "NetworkPolicy"}, networkPolicySandbox,
 		field.ErrorList{field.Invalid(field.NewPath("spec", "egress").Index(0), claimEgressCIDR, "not a valid CIDR")})
+	errInvalidNoCauses = k8errors.NewInvalid(
+		schema.GroupKind{Group: networkingv1.GroupName, Kind: "NetworkPolicy"}, networkPolicySandbox, field.ErrorList{})
 	errAdmissionDenied = newAdmissionPolicyDenial("ValidatingAdmissionPolicy 'egress' with binding 'egress' denied request: not allowed")
 )
 
@@ -337,6 +339,7 @@ func TestReconcileNetworkPolicyErrors(t *testing.T) {
 		{name: "get fails", policy: claimPolicy, verb: "get", err: errForbidden, wantErr: errForbidden},
 		{name: "get fails with the field absent", verb: "get", err: errForbidden, wantErr: errForbidden},
 		{name: "create is invalid", policy: claimPolicy, verb: "create", err: errInvalidPolicy, wantErr: errInvalidPolicy, wantInvalid: true},
+		{name: "create is invalid with no causes", policy: claimPolicy, verb: "create", err: errInvalidNoCauses, wantErr: errInvalidNoCauses},
 		{name: "create is forbidden", policy: claimPolicy, verb: "create", err: errForbidden, wantErr: errForbidden},
 		{name: "create is denied by an admission policy", policy: claimPolicy, verb: "create", err: errAdmissionDenied, wantErr: errAdmissionDenied},
 		{name: "create is canceled", policy: claimPolicy, verb: "create", err: context.Canceled, wantErr: context.Canceled},

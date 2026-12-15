@@ -32,9 +32,6 @@ import (
 	extensionsv1beta1 "sigs.k8s.io/agent-sandbox/extensions/api/v1beta1"
 )
 
-// networkPolicyProtectionFinalizer keeps a claim's NetworkPolicy while it still has to confine a Pod of the claim.
-const networkPolicyProtectionFinalizer = "agents.x-k8s.io/network-policy-protection"
-
 // ErrNetworkPolicyInvalid is a sentinel error indicating that the API server rejected the content of the claim's NetworkPolicy.
 var ErrNetworkPolicyInvalid = errors.New("invalid network policy")
 
@@ -70,9 +67,6 @@ func (r *SandboxClaimReconciler) reconcileNetworkPolicy(ctx context.Context, cla
 	if !metav1.IsControlledBy(existing, claim) {
 		return fmt.Errorf("NetworkPolicy %q is not controlled by claim %q. Please use a different claim name or delete the NetworkPolicy manually", sandboxName, claim.Name)
 	}
-	if !existing.DeletionTimestamp.IsZero() {
-		return fmt.Errorf("NetworkPolicy %q is being deleted", sandboxName)
-	}
 	return r.updateNetworkPolicy(ctx, claim, existing, desiredSpec)
 }
 
@@ -98,11 +92,8 @@ func (r *SandboxClaimReconciler) deleteNetworkPoliciesOfFormerSandboxes(ctx cont
 
 func (r *SandboxClaimReconciler) createNetworkPolicy(ctx context.Context, claim *extensionsv1beta1.SandboxClaim, name string, spec networkingv1.NetworkPolicySpec) error {
 	policy := &networkingv1.NetworkPolicy{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: name, Namespace: claim.Namespace, Labels: networkPolicyLabels(claim),
-			Finalizers: []string{networkPolicyProtectionFinalizer},
-		},
-		Spec: spec,
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: claim.Namespace, Labels: networkPolicyLabels(claim)},
+		Spec:       spec,
 	}
 	if err := controllerutil.SetControllerReference(claim, policy, r.Scheme); err != nil {
 		return fmt.Errorf("failed to set controller reference for NetworkPolicy %q: %w", name, err)
@@ -116,11 +107,9 @@ func (r *SandboxClaimReconciler) createNetworkPolicy(ctx context.Context, claim 
 
 func (r *SandboxClaimReconciler) updateNetworkPolicy(ctx context.Context, claim *extensionsv1beta1.SandboxClaim, existing *networkingv1.NetworkPolicy, spec networkingv1.NetworkPolicySpec) error {
 	claimUID := string(claim.UID)
-	if existing.Labels[extensionsv1beta1.SandboxIDLabel] == claimUID && equality.Semantic.DeepEqual(existing.Spec, spec) &&
-		controllerutil.ContainsFinalizer(existing, networkPolicyProtectionFinalizer) {
+	if existing.Labels[extensionsv1beta1.SandboxIDLabel] == claimUID && equality.Semantic.DeepEqual(existing.Spec, spec) {
 		return nil
 	}
-	controllerutil.AddFinalizer(existing, networkPolicyProtectionFinalizer)
 	if existing.Labels == nil {
 		existing.Labels = make(map[string]string)
 	}
@@ -133,21 +122,9 @@ func (r *SandboxClaimReconciler) updateNetworkPolicy(ctx context.Context, claim 
 	return nil
 }
 
-// deleteNetworkPolicy removes the policy at once. The claim no longer allows what the policy allows, so the protection
-// finalizer must not keep the policy beside the claim's Pod.
 func (r *SandboxClaimReconciler) deleteNetworkPolicy(ctx context.Context, claim *extensionsv1beta1.SandboxClaim, policy *networkingv1.NetworkPolicy) error {
-	if controllerutil.RemoveFinalizer(policy, networkPolicyProtectionFinalizer) {
-		if err := r.Update(ctx, policy); err != nil {
-			if k8errors.IsNotFound(err) {
-				return nil
-			}
-			return fmt.Errorf("failed to release NetworkPolicy %q: %w", policy.Name, err)
-		}
-	}
-	if policy.DeletionTimestamp.IsZero() {
-		if err := r.Delete(ctx, policy); client.IgnoreNotFound(err) != nil {
-			return fmt.Errorf("failed to delete NetworkPolicy %q: %w", policy.Name, err)
-		}
+	if err := r.Delete(ctx, policy); client.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("failed to delete NetworkPolicy %q: %w", policy.Name, err)
 	}
 	log.FromContext(ctx).Info("Deleted NetworkPolicy of claim", "networkPolicy", policy.Name, "claim", claim.Name)
 	return nil

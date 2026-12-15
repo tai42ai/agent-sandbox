@@ -567,14 +567,6 @@ func main() {
 			os.Exit(1)
 		}
 
-		if err = (&extensionscontrollers.SandboxClaimNetworkPolicyReleaseReconciler{
-			Client:    mgr.GetClient(),
-			APIReader: mgr.GetAPIReader(),
-		}).SetupWithManager(mgr); err != nil {
-			setupLog.Error(err, "unable to create controller", "controller", "SandboxClaimNetworkPolicyRelease")
-			os.Exit(1)
-		}
-
 		if err = (&extensionscontrollers.SandboxTemplateReconciler{
 			Client:   mgr.GetClient(),
 			Scheme:   mgr.GetScheme(),

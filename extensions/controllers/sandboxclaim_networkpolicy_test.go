@@ -21,7 +21,6 @@ import (
 	"errors"
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -30,16 +29,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/validation/field"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	sandboxv1beta1 "sigs.k8s.io/agent-sandbox/api/v1beta1"
 	extensionsv1beta1 "sigs.k8s.io/agent-sandbox/extensions/api/v1beta1"
 )
 
@@ -94,7 +89,6 @@ func newClaimNetworkPolicy(claim *extensionsv1beta1.SandboxClaim, name, cidr str
 			OwnerReferences: []metav1.OwnerReference{
 				*metav1.NewControllerRef(claim, extensionsv1beta1.GroupVersion.WithKind(extensionsv1beta1.SandboxClaimKind)),
 			},
-			Finalizers: []string{networkPolicyProtectionFinalizer},
 		},
 		Spec: networkingv1.NetworkPolicySpec{
 			PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{extensionsv1beta1.SandboxIDLabel: string(claim.UID)}},
@@ -134,12 +128,6 @@ func TestReconcileNetworkPolicy(t *testing.T) {
 	withStoredPorts.Spec.Egress[0].Ports = []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &port}, {Protocol: &udp, Port: &port}}
 	denyAll := newClaimNetworkPolicy(owner, networkPolicySandbox, claimEgressCIDR)
 	denyAll.Spec.Egress = nil
-	unprotected := newClaimNetworkPolicy(owner, networkPolicySandbox, claimEgressCIDR)
-	unprotected.Finalizers = nil
-	deleting := newClaimNetworkPolicy(owner, networkPolicySandbox, claimEgressCIDR)
-	deleting.DeletionTimestamp = &metav1.Time{Time: time.Now()}
-	formerDeleting := newClaimNetworkPolicy(owner, "sandbox-former", formerEgressCIDR)
-	formerDeleting.DeletionTimestamp = &metav1.Time{Time: time.Now()}
 
 	testCases := []struct {
 		name       string
@@ -147,10 +135,8 @@ func TestReconcileNetworkPolicy(t *testing.T) {
 		existing   []client.Object
 		wantWrites []string
 		// want holds the policies after the reconcile, by name.
-		want map[string]*networkingv1.NetworkPolicy
-		// wantDeleting names the policies that are being deleted after the reconcile.
-		wantDeleting []string
-		wantErr      string
+		want    map[string]*networkingv1.NetworkPolicy
+		wantErr string
 	}{
 		{
 			name:       "creates the policy",
@@ -170,15 +156,6 @@ func TestReconcileNetworkPolicy(t *testing.T) {
 			name:       "updates a policy that differs",
 			policy:     claimPolicy,
 			existing:   []client.Object{newClaimNetworkPolicy(owner, networkPolicySandbox, formerEgressCIDR)},
-			wantWrites: []string{"update " + networkPolicySandbox},
-			want: map[string]*networkingv1.NetworkPolicy{
-				networkPolicySandbox: newClaimNetworkPolicy(owner, networkPolicySandbox, claimEgressCIDR),
-			},
-		},
-		{
-			name:       "adds the protection finalizer to a policy without it",
-			policy:     claimPolicy,
-			existing:   []client.Object{unprotected},
 			wantWrites: []string{"update " + networkPolicySandbox},
 			want: map[string]*networkingv1.NetworkPolicy{
 				networkPolicySandbox: newClaimNetworkPolicy(owner, networkPolicySandbox, claimEgressCIDR),
@@ -211,21 +188,9 @@ func TestReconcileNetworkPolicy(t *testing.T) {
 			want:     map[string]*networkingv1.NetworkPolicy{networkPolicySandbox: withStoredPorts},
 		},
 		{
-			name:       "deletes the policy at once when the field is absent",
+			name:       "deletes the policy when the field is absent",
 			existing:   []client.Object{newClaimNetworkPolicy(owner, networkPolicySandbox, formerEgressCIDR)},
-			wantWrites: []string{"update " + networkPolicySandbox, "delete " + networkPolicySandbox},
-		},
-		{
-			name:       "releases a policy being deleted when the field is absent",
-			existing:   []client.Object{deleting},
-			wantWrites: []string{"update " + networkPolicySandbox},
-		},
-		{
-			name:         "refuses to update a policy being deleted",
-			policy:       claimPolicy,
-			existing:     []client.Object{deleting},
-			wantDeleting: []string{networkPolicySandbox},
-			wantErr:      `NetworkPolicy "sandbox-a" is being deleted`,
+			wantWrites: []string{"delete " + networkPolicySandbox},
 		},
 		{
 			name: "does nothing when the field and the policy are absent",
@@ -250,19 +215,10 @@ func TestReconcileNetworkPolicy(t *testing.T) {
 			name:       "deletes the policy of a former Sandbox",
 			policy:     claimPolicy,
 			existing:   []client.Object{newClaimNetworkPolicy(owner, "sandbox-former", formerEgressCIDR), newForeignNetworkPolicy(owner, "sandbox-other")},
-			wantWrites: []string{"update sandbox-former", "delete sandbox-former", "create " + networkPolicySandbox},
+			wantWrites: []string{"delete sandbox-former", "create " + networkPolicySandbox},
 			want: map[string]*networkingv1.NetworkPolicy{
 				networkPolicySandbox: newClaimNetworkPolicy(owner, networkPolicySandbox, claimEgressCIDR),
 				"sandbox-other":      newForeignNetworkPolicy(owner, "sandbox-other"),
-			},
-		},
-		{
-			name:       "releases the policy of a former Sandbox that is being deleted",
-			policy:     claimPolicy,
-			existing:   []client.Object{formerDeleting},
-			wantWrites: []string{"update sandbox-former", "create " + networkPolicySandbox},
-			want: map[string]*networkingv1.NetworkPolicy{
-				networkPolicySandbox: newClaimNetworkPolicy(owner, networkPolicySandbox, claimEgressCIDR),
 			},
 		},
 	}
@@ -293,18 +249,13 @@ func TestReconcileNetworkPolicy(t *testing.T) {
 
 			policies := &networkingv1.NetworkPolicyList{}
 			require.NoError(t, baseClient.List(context.Background(), policies))
-			require.Len(t, policies.Items, len(tc.want)+len(tc.wantDeleting))
+			require.Len(t, policies.Items, len(tc.want))
 			for _, got := range policies.Items {
-				if got.DeletionTimestamp != nil {
-					require.Contains(t, tc.wantDeleting, got.Name)
-					continue
-				}
 				want := tc.want[got.Name]
 				require.NotNil(t, want, got.Name)
 				require.Equal(t, want.Spec, got.Spec)
 				require.Equal(t, want.Labels, got.Labels)
 				require.Equal(t, want.OwnerReferences, got.OwnerReferences)
-				require.Equal(t, want.Finalizers, got.Finalizers)
 			}
 
 			if tc.wantErr == "" {
@@ -348,7 +299,6 @@ func TestReconcileNetworkPolicyErrors(t *testing.T) {
 		{name: "update is denied by an admission policy", policy: claimPolicy, existing: standing, verb: "update", err: errAdmissionDenied, wantErr: errAdmissionDenied},
 		{name: "update is canceled", policy: claimPolicy, existing: standing, verb: "update", err: context.Canceled, wantErr: context.Canceled},
 		{name: "delete fails", existing: standing, verb: "delete", err: errForbidden, wantErr: errForbidden},
-		{name: "release before the delete fails", existing: standing, verb: "update", err: errForbidden, wantErr: errForbidden},
 		{name: "delete is canceled", existing: standing, verb: "delete", err: context.Canceled, wantErr: context.Canceled},
 		{name: "delete finds nothing", existing: standing, verb: "delete", err: errNotFound},
 		{name: "delete of a former Sandbox's policy fails", policy: claimPolicy, existing: former, verb: "delete", err: errForbidden, wantErr: errForbidden},
@@ -455,161 +405,5 @@ func failNetworkPolicyCall(base client.WithWatch, verb string, err error) client
 			}
 			return c.Delete(ctx, obj, opts...)
 		},
-	})
-}
-
-// newClaimPod builds a running Pod that carries the claim's label.
-func newClaimPod(claim *extensionsv1beta1.SandboxClaim) *corev1.Pod {
-	return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
-		Name: networkPolicySandbox, Namespace: claim.Namespace,
-		Labels: map[string]string{extensionsv1beta1.SandboxIDLabel: string(claim.UID)},
-	}}
-}
-
-// releaseTestNetworkPolicy runs one reconcile of the release controller on the claim's policy.
-func releaseTestNetworkPolicy(t *testing.T, c client.Client) ctrl.Result {
-	t.Helper()
-	reconciler := &SandboxClaimNetworkPolicyReleaseReconciler{Client: c, APIReader: c}
-	result, err := reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Namespace: "default", Name: "claim"}})
-	require.NoError(t, err)
-	return result
-}
-
-func TestClaimNetworkPolicyStandsUntilClaimPodIsGone(t *testing.T) {
-	for _, propagation := range []metav1.DeletionPropagation{metav1.DeletePropagationBackground, metav1.DeletePropagationForeground} {
-		t.Run(string(propagation), func(t *testing.T) {
-			ctx := context.Background()
-			fixture := newOperatingModeFixture(sandboxv1beta1.SandboxOperatingModeRunning, "", &extensionsv1beta1.SandboxClaimNetworkPolicy{})
-			c := fixture.build(t)
-			require.NoError(t, reconcileTestClaim(ctx, t, c))
-			pod := newClaimPod(fixture.claim)
-			pod.Finalizers = []string{"example.com/hold"}
-			require.NoError(t, c.Create(ctx, pod))
-
-			// The claim's deletion: the garbage collector then deletes the claim's dependents.
-			claim := fixture.claim.DeepCopy()
-			if propagation == metav1.DeletePropagationForeground {
-				require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(claim), claim))
-				claim.Finalizers = []string{metav1.FinalizerDeleteDependents}
-				require.NoError(t, c.Update(ctx, claim))
-			}
-			require.NoError(t, c.Delete(ctx, claim, client.PropagationPolicy(propagation)))
-			policy := getNetworkPolicy(t, c, "claim")
-			require.NotNil(t, policy)
-			require.NoError(t, c.Delete(ctx, policy, client.PropagationPolicy(metav1.DeletePropagationBackground)))
-
-			require.Equal(t, ctrl.Result{RequeueAfter: networkPolicyReleaseRecheckInterval}, releaseTestNetworkPolicy(t, c))
-			require.NotNil(t, getNetworkPolicy(t, c, "claim"), "the policy must stand while a pod of the claim runs")
-
-			require.NoError(t, c.Delete(ctx, pod))
-			require.Equal(t, ctrl.Result{RequeueAfter: networkPolicyReleaseRecheckInterval}, releaseTestNetworkPolicy(t, c))
-			require.NotNil(t, getNetworkPolicy(t, c, "claim"), "the policy must stand while a pod of the claim terminates")
-
-			require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(pod), pod))
-			pod.Finalizers = nil
-			require.NoError(t, c.Update(ctx, pod))
-			require.Equal(t, ctrl.Result{}, releaseTestNetworkPolicy(t, c))
-			require.Nil(t, getNetworkPolicy(t, c, "claim"), "the policy must go once the claim's pod is gone")
-		})
-	}
-}
-
-func TestReleaseClaimNetworkPolicy(t *testing.T) {
-	claimPolicy := &extensionsv1beta1.SandboxClaimNetworkPolicy{Egress: egressTo(claimEgressCIDR)}
-	owner := newNetworkPolicyClaim(claimPolicy)
-	recreated := owner.DeepCopy()
-	recreated.UID = "another-claim-uid"
-	policyNamed := func(mutate func(*networkingv1.NetworkPolicy)) *networkingv1.NetworkPolicy {
-		policy := newClaimNetworkPolicy(owner, "claim", claimEgressCIDR)
-		mutate(policy)
-		return policy
-	}
-	deleting := func(policy *networkingv1.NetworkPolicy) { policy.DeletionTimestamp = &metav1.Time{Time: time.Now()} }
-
-	testCases := []struct {
-		name    string
-		objects []client.Object
-		// wantStands is whether the policy is still there after the reconcile.
-		wantStands  bool
-		wantRequeue bool
-	}{
-		{
-			name:       "keeps a policy that is not being deleted",
-			objects:    []client.Object{policyNamed(func(*networkingv1.NetworkPolicy) {}), newClaimPod(owner)},
-			wantStands: true,
-		},
-		{
-			name:    "releases a policy of a live claim at once",
-			objects: []client.Object{owner, policyNamed(deleting), newClaimPod(owner)},
-		},
-		{
-			name:        "keeps a policy whose claim was recreated while a pod of the former claim runs",
-			objects:     []client.Object{recreated, policyNamed(deleting), newClaimPod(owner)},
-			wantStands:  true,
-			wantRequeue: true,
-		},
-		{
-			name:        "keeps a policy that no claim controls while a pod it selects runs",
-			objects:     []client.Object{policyNamed(func(p *networkingv1.NetworkPolicy) { deleting(p); p.OwnerReferences = nil }), newClaimPod(owner)},
-			wantStands:  true,
-			wantRequeue: true,
-		},
-		{
-			name:    "releases a policy of a deleted claim that selects no pod",
-			objects: []client.Object{policyNamed(deleting)},
-		},
-		{
-			name: "leaves a policy without the protection finalizer to its other finalizers",
-			objects: []client.Object{policyNamed(func(p *networkingv1.NetworkPolicy) {
-				deleting(p)
-				p.Finalizers = []string{"example.com/hold"}
-			})},
-			wantStands: true,
-		},
-	}
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			c := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(tc.objects...).Build()
-			result := releaseTestNetworkPolicy(t, c)
-			require.Equal(t, tc.wantRequeue, result.RequeueAfter > 0)
-			require.Equal(t, tc.wantStands, getNetworkPolicy(t, c, "claim") != nil)
-		})
-	}
-
-	t.Run("a failed release is returned", func(t *testing.T) {
-		errUpdate := errors.New("update failed")
-		c := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(policyNamed(deleting)).Build()
-		reconciler := &SandboxClaimNetworkPolicyReleaseReconciler{Client: failNetworkPolicyCall(c, "update", errUpdate), APIReader: c}
-		_, err := reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Namespace: "default", Name: "claim"}})
-		require.ErrorIs(t, err, errUpdate)
-		require.NotNil(t, getNetworkPolicy(t, c, "claim"))
-	})
-
-	t.Run("a failed read is returned", func(t *testing.T) {
-		errRead := errors.New("read failed")
-		for _, kind := range []string{"claim", "pods"} {
-			c := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(owner, policyNamed(deleting)).Build()
-			failing := interceptor.NewClient(c, interceptor.Funcs{
-				Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-					if _, ok := obj.(*extensionsv1beta1.SandboxClaim); ok && kind == "claim" {
-						return errRead
-					}
-					return cl.Get(ctx, key, obj, opts...)
-				},
-				List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-					if _, ok := list.(*corev1.PodList); ok && kind == "pods" {
-						return errRead
-					}
-					return cl.List(ctx, list, opts...)
-				},
-			})
-			if kind == "pods" {
-				require.NoError(t, c.Delete(context.Background(), owner.DeepCopy()))
-			}
-			reconciler := &SandboxClaimNetworkPolicyReleaseReconciler{Client: c, APIReader: failing}
-			_, err := reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Namespace: "default", Name: "claim"}})
-			require.ErrorIs(t, err, errRead, kind)
-			require.NotNil(t, getNetworkPolicy(t, c, "claim"), kind)
-		}
 	})
 }

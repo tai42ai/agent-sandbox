@@ -179,6 +179,8 @@ type SandboxClaimSpec struct {
 	// controller creates the NetworkPolicy in the same reconcile that adopts the Sandbox. The
 	// NetworkPolicy selects the Pod once the Pod has the claim's UID label, which the Sandbox
 	// controller adds asynchronously.
+	// When the claim is deleted, the NetworkPolicy stays until no Pod that it selects remains,
+	// so the claim's Pod keeps these rules while it terminates.
 	// +optional
 	NetworkPolicy *SandboxClaimNetworkPolicy `json:"networkPolicy,omitempty"`
 }

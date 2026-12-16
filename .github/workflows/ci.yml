@@ -13,4 +13,7 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The actionlint action runs actionlint's Docker Hub image through the daemon.
+      - name: Pull Docker Hub images through the mirror
+        uses: ./.github/actions/docker-hub-mirror
       - uses: devops-actions/actionlint@ec02b36684b2f574f1d219ad0a43b082e46bf3e4 # v0.1.13
